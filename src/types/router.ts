@@ -1,5 +1,7 @@
 export type CameraPreset = 'orbital' | 'tactical' | 'core' | 'low-angle';
 
+export type CameraMode = 'fpp' | 'orbit';
+
 export type NodeStatus = 'healthy' | 'elevated' | 'overloaded' | 'paused' | 'offline';
 
 export type PacketType = 'api' | 'stream' | 'compute' | 'auth';
@@ -152,4 +154,5 @@ export interface SimControlState {
   fanRgbOn: boolean;
   audioChannels: AudioChannelConfig;
   cameraPreset: CameraPreset;
+  cameraMode: CameraMode;
 }

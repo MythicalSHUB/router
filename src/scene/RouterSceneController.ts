@@ -7,6 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { RouterSimulation } from '../engine/RouterSimulation';
 import { SoundEngine } from '../engine/SoundEngine';
 import {
+  CameraMode,
   CameraPreset,
   HandTrackingFrame,
   ProjectedLabel,
@@ -44,6 +45,7 @@ export interface SceneCallbacks {
   onToggleRoomLights: (nextOn: boolean) => void;
   onOpenScreen: (targetId: string) => void;
   onContextLost: (lost: boolean) => void;
+  onPointerLockChange: (locked: boolean) => void;
 }
 
 export interface HandPickFeedback {
@@ -83,6 +85,61 @@ const _ndc = new THREE.Vector2();
 const _bgColorOn = new THREE.Color(0x161b24);
 const _bgColorOff = new THREE.Color(0x090d14);
 const _bgCurrent = new THREE.Color(0x161b24);
+
+// Exact 8 outward unit normals of the octagonal server room walls (matches bunkerArchitecture.ts)
+const OCTAGON_WALL_NORMALS: ReadonlyArray<readonly [number, number]> = Array.from(
+  { length: 8 },
+  (_, i) => {
+    const a = (i / 8) * Math.PI * 2;
+    return [Math.sin(a), -Math.cos(a)] as const;
+  }
+);
+const ROOM_OCTAGON_APOTHEM = BUNKER_RADIUS * Math.cos(Math.PI / 8); // ~24.02m
+const ROOM_MAX_WALL_DIST = ROOM_OCTAGON_APOTHEM - 1.9; // ~22.12m (never clips walls, signs, or big screens)
+const ROOM_TARGET_MAX_WALL_DIST = ROOM_OCTAGON_APOTHEM - 2.4;
+const ROOM_MIN_Y = 1.25;
+const ROOM_MAX_Y = BUNKER_CEILING_Y - 1.85; // ~14.55m (stays safely below ceiling beams & turbines)
+
+// FPP Player physical constants (matched to 3.72u tall technicians & towering racks)
+const FPP_EYE_STAND = 3.4;
+const FPP_EYE_CROUCH = 2.05;
+const FPP_WALK_SPEED = 8.4;
+const FPP_SPRINT_MULT = 1.72;
+const FPP_CROUCH_MULT = 0.54;
+const FPP_JUMP_VEL = 8.6;
+const FPP_GRAVITY = 24.5;
+const FPP_BASE_FOV = 58;
+const FPP_MIN_FOV = 34;
+const FPP_MAX_FOV = 70;
+const FPP_MAX_PITCH = 1.42; // ~81 deg up/down
+const MAIN_PLINTH_COLLIDE_R = 4.95;
+const NODE_RACK_COLLIDE_R = 2.12;
+const FPP_SPAWN_POS = new THREE.Vector3(14.2, FPP_EYE_STAND, 13.4);
+const FPP_SPAWN_LOOK = new THREE.Vector3(0, 3.6, 0);
+
+function shortestAngleDelta(from: number, to: number): number {
+  let diff = (to - from) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+function computeLookAngles(
+  from: THREE.Vector3,
+  to: THREE.Vector3
+): { yaw: number; pitch: number } {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const len = Math.max(0.0001, Math.hypot(dx, dy, dz));
+  const yaw = Math.atan2(-dx, -dz);
+  const pitch = THREE.MathUtils.clamp(
+    Math.asin(THREE.MathUtils.clamp(dy / len, -0.99, 0.99)),
+    -FPP_MAX_PITCH,
+    FPP_MAX_PITCH
+  );
+  return { yaw, pitch };
+}
 
 export class RouterSceneController {
   private container: HTMLElement;
@@ -138,7 +195,9 @@ export class RouterSceneController {
   private externalHoverId: string | null = null;
   private selectedId: string | null = null;
   private isPointerDown = false;
+  private lookPointerId: number | null = null;
   private pointerDownPos = { x: 0, y: 0 };
+  private lastDragPos = { x: 0, y: 0 };
 
   // Hand control state
   private handControlActive = false;
@@ -146,13 +205,42 @@ export class RouterSceneController {
   private prevHandWorldPt = new THREE.Vector3();
   private hasPrevHandWorld = false;
 
-  // Camera state
+  // Camera state (First-Person Player FPP default + strictly clamped inside room!)
+  private cameraMode: CameraMode = 'fpp';
+  private isPointerLocked = false;
   private cameraGoal: CameraGoal | null = null;
-  private autoOrbit = true;
+  private autoOrbit = false;
   private showLabels = false;
   private lastLabelEmit = 0;
   private prevSpikeActive = false;
   private spikeSmooth = 0;
+  private pressedKeys = new Set<string>();
+  private flyForward = new THREE.Vector3();
+  private flyRight = new THREE.Vector3();
+  private flyMove = new THREE.Vector3();
+
+  // FPP Player physics & smooth look state
+  private fppPos = FPP_SPAWN_POS.clone();
+  private fppVel = new THREE.Vector3();
+  private fppYaw = 0;
+  private fppPitch = 0;
+  private fppTargetYaw = 0;
+  private fppTargetPitch = 0;
+  private fppRoll = 0;
+  private fppEyeHeight = FPP_EYE_STAND;
+  private fppFootY = 0;
+  private fppBobPhase = 0;
+  private fppBobX = 0;
+  private fppBobY = 0;
+  private fppLandingDip = 0;
+  private fppBaseFov = FPP_BASE_FOV;
+  private fppElevatedHold = false;
+
+  // Mobile virtual joystick & touch action inputs
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
+  private virtualSprint = false;
+  private virtualCrouch = false;
 
   // Loop management
   private frameId = 0;
@@ -206,21 +294,35 @@ export class RouterSceneController {
     this.scene.environmentIntensity = 0.34;
     pmrem.dispose();
 
-    // 3. Full-Freedom Camera (Unlocked polar range so user can look at the ROOF, floating screens, and zoom way out!)
-    this.camera = new THREE.PerspectiveCamera(50, width / height, 0.25, 110);
-    this.camera.position.set(15.2, 6.8, 14.0);
+    // 3. First-Person Player (FPP) Default Camera + Room-Locked Orbit Controls
+    this.camera = new THREE.PerspectiveCamera(FPP_BASE_FOV, width / height, 0.14, 140);
+    this.camera.rotation.order = 'YXZ';
+    this.fppPos.copy(FPP_SPAWN_POS);
+    const spawnLook = computeLookAngles(FPP_SPAWN_POS, FPP_SPAWN_LOOK);
+    this.fppYaw = this.fppTargetYaw = spawnLook.yaw;
+    this.fppPitch = this.fppTargetPitch = spawnLook.pitch;
+    this.camera.position.copy(this.fppPos);
+    this.camera.rotation.set(this.fppPitch, this.fppYaw, 0, 'YXZ');
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.065;
+    this.controls.dampingFactor = 0.075;
     this.controls.enablePan = true;
-    this.controls.panSpeed = 0.7;
-    this.controls.minDistance = 3.2;
+    this.controls.screenSpacePanning = true;
+    this.controls.panSpeed = 1.0;
+    this.controls.zoomSpeed = 1.0;
+    this.controls.rotateSpeed = 0.85;
+    this.controls.minDistance = 2.0;
     this.controls.maxDistance = 24.0;
-    this.controls.minPolarAngle = 0.08;
-    this.controls.maxPolarAngle = Math.PI * 0.82;
-    this.controls.target.set(0, 3.8, 0);
+    this.controls.minPolarAngle = 0.12;
+    this.controls.maxPolarAngle = Math.PI - 0.12;
+    this.controls.target.copy(FPP_SPAWN_LOOK);
+    this.controls.enabled = false; // FPP mode active by default
     this.controls.addEventListener('start', this.onControlsStart);
+    window.addEventListener('keydown', this.onPlayerKeyDown);
+    window.addEventListener('keyup', this.onPlayerKeyUp);
+    window.addEventListener('blur', this.onPlayerBlur);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
 
     // 4. Restrained Natural Overhead Lighting (softer lights-ON, genuinely dark lights-OFF!)
     this.hemiLight = new THREE.HemisphereLight(0xdce6f2, 0x262c35, 0.56);
@@ -391,9 +493,13 @@ export class RouterSceneController {
     }
 
     const dom = this.renderer.domElement;
+    dom.style.touchAction = 'none';
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerUp);
+    dom.addEventListener('wheel', this.onWheel, { passive: false });
+    dom.addEventListener('contextmenu', this.onContextMenu);
     dom.addEventListener('dblclick', this.onDoubleClick);
     dom.addEventListener('webglcontextlost', this.onWebglContextLost);
     dom.addEventListener('webglcontextrestored', this.onWebglContextRestored);
@@ -482,6 +588,118 @@ export class RouterSceneController {
 
   public setAutoOrbit(enabled: boolean) {
     this.autoOrbit = enabled;
+    if (enabled && this.cameraMode === 'fpp') {
+      this.setCameraMode('orbit');
+    }
+  }
+
+  public setCameraMode(mode: CameraMode) {
+    if (this.cameraMode === mode) return;
+    this.cameraMode = mode;
+    this.cameraGoal = null;
+    this.fppVel.set(0, 0, 0);
+    this.fppElevatedHold = false;
+
+    if (mode === 'fpp') {
+      this.controls.enabled = false;
+      this.autoOrbit = false;
+      // Seamless handoff from current Orbit camera into FPP player view
+      this.fppPos.copy(this.camera.position);
+      this.fppFootY = Math.max(0, this.fppPos.y - this.fppEyeHeight);
+      if (this.fppFootY > 0.35) {
+        this.fppElevatedHold = true;
+      }
+      this.constrainInsideRoom(this.fppPos, undefined, !this.fppElevatedHold);
+      this.camera.getWorldDirection(this.flyForward).normalize();
+      const targetPt = _vA.copy(this.fppPos).addScaledVector(this.flyForward, 8);
+      const angles = computeLookAngles(this.fppPos, targetPt);
+      this.fppYaw = this.fppTargetYaw = angles.yaw;
+      this.fppPitch = this.fppTargetPitch = angles.pitch;
+      this.fppRoll = 0;
+      this.camera.rotation.set(this.fppPitch, this.fppYaw, 0, 'YXZ');
+    } else {
+      this.exitPointerLock();
+      this.controls.enabled = true;
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      // Place orbit target cleanly in front of the player inside the room
+      this.camera.getWorldDirection(this.flyForward).normalize();
+      this.controls.target
+        .copy(this.camera.position)
+        .addScaledVector(this.flyForward, 9.5);
+      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
+      this.controls.target.y = THREE.MathUtils.clamp(
+        this.controls.target.y,
+        0.6,
+        ROOM_MAX_Y - 0.5
+      );
+      this.constrainInsideRoom(this.camera.position, undefined, false);
+      this.controls.update();
+    }
+  }
+
+  public requestPointerLock() {
+    if (this.cameraMode !== 'fpp') {
+      this.setCameraMode('fpp');
+    }
+    const dom = this.renderer.domElement;
+    if (document.pointerLockElement === dom) return;
+    try {
+      const maybePromise = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {
+          // Gracefully fall back to smooth drag-look if pointer lock is blocked
+        });
+      }
+    } catch {
+      // Gracefully fall back to smooth drag-look
+    }
+  }
+
+  public exitPointerLock() {
+    if (document.pointerLockElement === this.renderer.domElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore browser exit errors
+      }
+    }
+  }
+
+  public togglePointerLock() {
+    if (this.isPointerLocked) {
+      this.exitPointerLock();
+    } else {
+      this.requestPointerLock();
+    }
+  }
+
+  /**
+   * Analog virtual joystick input for mobile/touch users (-1..1 strafeX, -1..1 forwardY).
+   */
+  public setVirtualJoystick(strafeX: number, forwardY: number, sprint: boolean) {
+    this.virtualMoveX = THREE.MathUtils.clamp(strafeX, -1, 1);
+    this.virtualMoveY = THREE.MathUtils.clamp(forwardY, -1, 1);
+    this.virtualSprint = sprint;
+    if (Math.abs(this.virtualMoveX) > 0.05 || Math.abs(this.virtualMoveY) > 0.05) {
+      this.cameraGoal = null;
+      if (this.cameraMode === 'fpp') {
+        this.fppElevatedHold = false;
+      }
+    }
+  }
+
+  public triggerJump() {
+    if (this.cameraMode !== 'fpp') return;
+    this.cameraGoal = null;
+    if (this.fppFootY <= 0.02 && !this.fppElevatedHold) {
+      this.fppVel.y = FPP_JUMP_VEL;
+    }
+    this.fppElevatedHold = false;
+  }
+
+  public setVirtualCrouch(crouching: boolean) {
+    this.virtualCrouch = crouching;
   }
 
   public setShowLabels(show: boolean) {
@@ -515,8 +733,10 @@ export class RouterSceneController {
   public focusSwitchboard() {
     const sw = this.bunkerRig.switchboardWorldPos;
     const toCenter = _vA.set(-sw.x, 0, -sw.z).normalize();
-    const camPos = sw.clone().addScaledVector(toCenter, 4.6);
-    camPos.y = sw.y + 0.35;
+    const camPos = sw.clone().addScaledVector(toCenter, 4.4);
+    camPos.y = this.cameraMode === 'fpp' ? FPP_EYE_STAND : sw.y + 0.35;
+    this.constrainInsideRoom(camPos, undefined, false);
+    this.fppElevatedHold = false;
     this.cameraGoal = {
       position: camPos,
       target: sw.clone(),
@@ -533,8 +753,11 @@ export class RouterSceneController {
   public resetView() {
     this.selectedId = null;
     this.externalHoverId = null;
-    this.autoOrbit = true;
-    this.controls.enableDamping = true;
+    this.autoOrbit = false;
+    this.fppBaseFov = FPP_BASE_FOV;
+    this.fppVel.set(0, 0, 0);
+    this.fppFootY = 0;
+    this.fppElevatedHold = false;
     this.setCameraPreset('orbital');
   }
 
@@ -544,36 +767,64 @@ export class RouterSceneController {
 
   public setCameraPreset(preset: CameraPreset) {
     switch (preset) {
-      case 'core':
+      case 'core': {
+        const pos = new THREE.Vector3(6.8, FPP_EYE_STAND, 6.4);
+        this.constrainInsideRoom(pos, undefined, true);
+        this.fppElevatedHold = false;
         this.cameraGoal = {
-          position: new THREE.Vector3(6.2, 5.8, 5.8),
-          target: new THREE.Vector3(0, 4.7, 0),
+          position: pos,
+          target: new THREE.Vector3(0, 4.3, 0),
         };
         break;
-      case 'tactical':
+      }
+      case 'tactical': {
+        const pos = new THREE.Vector3(1.2, 12.2, 17.6);
+        this.constrainInsideRoom(pos, undefined, false);
+        this.fppElevatedHold = true;
         this.cameraGoal = {
-          position: new THREE.Vector3(1.2, 12.8, 17.6),
+          position: pos,
           target: new THREE.Vector3(0, 2.8, 0),
         };
         break;
-      case 'low-angle':
+      }
+      case 'low-angle': {
+        const pos = new THREE.Vector3(-12.2, 2.35, 11.4);
+        this.constrainInsideRoom(pos, undefined, true);
+        this.fppElevatedHold = false;
         this.cameraGoal = {
-          position: new THREE.Vector3(-12.2, 2.1, 11.4),
+          position: pos,
           target: new THREE.Vector3(0, 10.6, 0),
         };
         break;
+      }
       case 'orbital':
-      default:
+      default: {
+        const pos =
+          this.cameraMode === 'fpp'
+            ? FPP_SPAWN_POS.clone()
+            : new THREE.Vector3(14.8, 6.4, 13.8);
+        this.constrainInsideRoom(pos, undefined, this.cameraMode === 'fpp');
+        this.fppElevatedHold = false;
         this.cameraGoal = {
-          position: new THREE.Vector3(15.2, 6.8, 14.0),
-          target: new THREE.Vector3(0, 3.8, 0),
+          position: pos,
+          target: FPP_SPAWN_LOOK.clone(),
         };
         break;
+      }
     }
   }
 
   public zoomByStep(dir: 'in' | 'out') {
     this.cameraGoal = null;
+    if (this.cameraMode === 'fpp') {
+      const delta = dir === 'in' ? -5 : 5;
+      this.fppBaseFov = THREE.MathUtils.clamp(
+        this.fppBaseFov + delta,
+        FPP_MIN_FOV,
+        FPP_MAX_FOV
+      );
+      return;
+    }
     _vOffset.subVectors(this.camera.position, this.controls.target);
     const currentDist = _vOffset.length();
     const factor = dir === 'in' ? 0.8 : 1.24;
@@ -584,7 +835,7 @@ export class RouterSceneController {
     );
     _vOffset.setLength(nextDist);
     this.camera.position.copy(this.controls.target).add(_vOffset);
-    this.clampCameraInsideBunker();
+    this.constrainInsideRoom(this.camera.position, undefined, false);
   }
 
   public focusEntity(id: string, selectIt = true) {
@@ -602,14 +853,16 @@ export class RouterSceneController {
     const rack = this.nodeRacks.find((r) => r.nodeId === id);
     if (!rack) return;
 
-    // Position camera cleanly on the OUTWARD side of the rack facing BOTH its 3 RGB fans AND its floating connected screen!
+    // Position player cleanly on the OUTWARD side of the rack facing BOTH its RGB fans & connected screen!
     const dirOutward = _vA.copy(rack.position).normalize();
     const sideDir = _vB.set(-dirOutward.z, 0, dirOutward.x);
     const camPos = rack.position
       .clone()
-      .addScaledVector(dirOutward, 5.1)
-      .addScaledVector(sideDir, 1.35);
-    camPos.y = 3.9;
+      .addScaledVector(dirOutward, 5.0)
+      .addScaledVector(sideDir, 1.25);
+    camPos.y = this.cameraMode === 'fpp' ? FPP_EYE_STAND : 3.9;
+    this.constrainInsideRoom(camPos, undefined, true);
+    this.fppElevatedHold = false;
 
     this.cameraGoal = {
       position: camPos,
@@ -646,52 +899,77 @@ export class RouterSceneController {
       return { hoveredId: null, snappedScreenX: null, snappedScreenY: null };
     }
 
-    // 1. Two-hand spread/close zoom OR pinch-drag zoom
+    // 1. Two-hand spread/close zoom OR pinch-drag zoom (always clamped inside the room!)
     if (Math.abs(frame.zoomDelta) > 0.0005) {
       this.cameraGoal = null;
-      _vOffset.subVectors(this.camera.position, this.controls.target);
-      const dist = _vOffset.length();
-      const nextDist = THREE.MathUtils.clamp(
-        dist * (1 - frame.zoomDelta * 2.2),
-        this.controls.minDistance,
-        this.controls.maxDistance
-      );
-      _vOffset.setLength(nextDist);
-      this.camera.position.copy(this.controls.target).add(_vOffset);
-      this.clampCameraInsideBunker();
+      if (this.cameraMode === 'fpp') {
+        // Walk smoothly forward/backward along horizontal view direction
+        this.fppPos.x += -Math.sin(this.fppYaw) * frame.zoomDelta * 14.0;
+        this.fppPos.z += -Math.cos(this.fppYaw) * frame.zoomDelta * 14.0;
+        this.constrainInsideRoom(this.fppPos, undefined, !this.fppElevatedHold);
+      } else {
+        _vOffset.subVectors(this.camera.position, this.controls.target);
+        const dist = _vOffset.length();
+        const nextDist = THREE.MathUtils.clamp(
+          dist * (1 - frame.zoomDelta * 2.2),
+          this.controls.minDistance,
+          this.controls.maxDistance
+        );
+        _vOffset.setLength(nextDist);
+        this.camera.position.copy(this.controls.target).add(_vOffset);
+        this.constrainInsideRoom(this.camera.position, undefined, false);
+      }
     }
 
-    // 2. Open-hand 360 orbit (including looking up at the roof!)
+    // 2. Open-hand 360 look / orbit (never leaves the room!)
     if (frame.gesture === 'orbit') {
       this.cameraGoal = null;
-      _vOffset.subVectors(this.camera.position, this.controls.target);
-      _spherical.setFromVector3(_vOffset);
-      _spherical.theta -= frame.deltaX * 2.6;
-      _spherical.phi = THREE.MathUtils.clamp(
-        _spherical.phi - frame.deltaY * 1.85,
-        this.controls.minPolarAngle,
-        this.controls.maxPolarAngle
-      );
-      _vOffset.setFromSpherical(_spherical);
-      this.camera.position.copy(this.controls.target).add(_vOffset);
-      this.clampCameraInsideBunker();
+      if (this.cameraMode === 'fpp') {
+        this.fppTargetYaw -= frame.deltaX * 2.4;
+        this.fppTargetPitch = THREE.MathUtils.clamp(
+          this.fppTargetPitch - frame.deltaY * 1.65,
+          -FPP_MAX_PITCH,
+          FPP_MAX_PITCH
+        );
+      } else {
+        _vOffset.subVectors(this.camera.position, this.controls.target);
+        _spherical.setFromVector3(_vOffset);
+        _spherical.theta -= frame.deltaX * 2.6;
+        _spherical.phi = THREE.MathUtils.clamp(
+          _spherical.phi - frame.deltaY * 1.85,
+          this.controls.minPolarAngle,
+          this.controls.maxPolarAngle
+        );
+        _vOffset.setFromSpherical(_spherical);
+        this.camera.position.copy(this.controls.target).add(_vOffset);
+        this.constrainInsideRoom(this.camera.position, undefined, false);
+      }
     }
 
-    // 3. Two-finger vertical camera elevation
+    // 3. Two-finger vertical elevation (strictly clamped inside floor..ceiling!)
     if (frame.gesture === 'height' && Math.abs(frame.heightDelta) > 0.0005) {
       this.cameraGoal = null;
       const dy = frame.heightDelta * 11.5;
-      this.camera.position.y = THREE.MathUtils.clamp(
-        this.camera.position.y + dy,
-        1.1,
-        BUNKER_CEILING_Y - 1.4
-      );
-      this.controls.target.y = THREE.MathUtils.clamp(
-        this.controls.target.y + dy * 0.55,
-        1.2,
-        12.5
-      );
-      this.clampCameraInsideBunker();
+      if (this.cameraMode === 'fpp') {
+        this.fppElevatedHold = true;
+        this.fppPos.y = THREE.MathUtils.clamp(
+          this.fppPos.y + dy,
+          ROOM_MIN_Y,
+          ROOM_MAX_Y
+        );
+        this.fppFootY = Math.max(0, this.fppPos.y - this.fppEyeHeight);
+      } else {
+        this.camera.position.y = THREE.MathUtils.clamp(
+          this.camera.position.y + dy,
+          ROOM_MIN_Y,
+          ROOM_MAX_Y
+        );
+        this.controls.target.y = THREE.MathUtils.clamp(
+          this.controls.target.y + dy * 0.55,
+          0.6,
+          ROOM_MAX_Y - 0.5
+        );
+      }
     }
 
     // 4. Weighted Hand-to-Cable Interaction (only strong wave/pinch imparts noticeable swing)
@@ -790,7 +1068,140 @@ export class RouterSceneController {
     this.pointerNdc.y = -((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
   }
 
+  private onPointerLockChange = () => {
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    this.isPointerLocked = locked;
+    if (locked) {
+      this.isPointerDown = false;
+      this.cameraGoal = null;
+      this.renderer.domElement.style.cursor = 'none';
+    } else {
+      this.renderer.domElement.style.cursor = this.hoveredId ? 'pointer' : 'grab';
+    }
+    this.callbacks.onPointerLockChange(locked);
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.cameraMode === 'fpp') {
+      e.preventDefault();
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (this.cameraMode !== 'fpp') return;
+    e.preventDefault();
+    const delta = Math.sign(e.deltaY) * 2.8;
+    this.fppBaseFov = THREE.MathUtils.clamp(
+      this.fppBaseFov + delta,
+      FPP_MIN_FOV,
+      FPP_MAX_FOV
+    );
+  };
+
+  private updateHoverFromRay(ndcX: number, ndcY: number) {
+    const now = performance.now();
+    if (now - this.lastHoverCheck < 45) return;
+    this.lastHoverCheck = now;
+
+    _ndc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(_ndc, this.camera);
+    const screenHits = this.raycaster.intersectObjects(this.screenPickables, false);
+    let nextHover: string | null = null;
+    if (screenHits.length > 0 && screenHits[0].object.userData.screenTarget) {
+      nextHover = screenHits[0].object.userData.screenTarget as string;
+    } else {
+      const hits = this.raycaster.intersectObjects(this.pickables, false);
+      nextHover =
+        hits.length > 0 ? (hits[0].object.userData.entityId as string) : null;
+    }
+    if (nextHover !== this.hoveredId) {
+      this.hoveredId = nextHover;
+      if (!this.isPointerLocked) {
+        this.renderer.domElement.style.cursor = this.isPointerDown
+          ? 'grabbing'
+          : nextHover
+            ? 'pointer'
+            : 'grab';
+      }
+      this.callbacks.onHoverEntity(nextHover);
+    }
+  }
+
+  private interactAlongRay(ndcX: number, ndcY: number): boolean {
+    _ndc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(_ndc, this.camera);
+
+    // 1. Clicking ANY Main Server, Node Rack, or NOC 3D screen opens it in full-screen immediately
+    const screenHits = this.raycaster.intersectObjects(this.screenPickables, false);
+    if (screenHits.length > 0) {
+      const targetId = screenHits[0].object.userData.screenTarget as string | undefined;
+      if (targetId) {
+        this.exitPointerLock();
+        this.callbacks.onOpenScreen(targetId);
+        this.sound.playUiClick();
+        return true;
+      }
+    }
+
+    // 2. Clicking the Wall Switchboard toggles room lights
+    const hits = this.raycaster.intersectObjects(this.pickables, false);
+    if (hits.length > 0 && hits[0].object.userData.entityId === 'switchboard') {
+      this.toggleRoomLights(true);
+      return true;
+    }
+
+    // 3. Pluck nearby overhead fiber cables
+    _vPointerVel.set(
+      (Math.random() - 0.5) * 0.6,
+      0.2,
+      (Math.random() - 0.5) * 0.6
+    );
+    const touch = this.cablePhysics.applyPointerInteraction(
+      this.raycaster.ray.origin,
+      this.raycaster.ray.direction,
+      _vPointerVel,
+      true
+    );
+    if (touch.touchedCount > 0) {
+      this.triggerCableSound(Math.max(0.28, touch.maxImpulse * 2.2));
+      return true;
+    }
+    return false;
+  }
+
   private onPointerMove = (e: PointerEvent) => {
+    // True FPS Pointer-Lock mouse look (zero click needed!)
+    if (this.isPointerLocked && this.cameraMode === 'fpp') {
+      const mx = THREE.MathUtils.clamp(e.movementX, -160, 160);
+      const my = THREE.MathUtils.clamp(e.movementY, -160, 160);
+      this.fppTargetYaw -= mx * 0.0022;
+      this.fppTargetPitch = THREE.MathUtils.clamp(
+        this.fppTargetPitch - my * 0.0022,
+        -FPP_MAX_PITCH,
+        FPP_MAX_PITCH
+      );
+      this.updateHoverFromRay(0, 0);
+      return;
+    }
+
+    // Smooth Click-Drag / Touch-Swipe FPP look (tracks dedicated lookPointerId for full multi-touch!)
+    if (this.cameraMode === 'fpp' && this.isPointerDown && e.pointerId === this.lookPointerId) {
+      const dx = e.clientX - this.lastDragPos.x;
+      const dy = e.clientY - this.lastDragPos.y;
+      this.lastDragPos.x = e.clientX;
+      this.lastDragPos.y = e.clientY;
+      const isTouch = e.pointerType === 'touch';
+      const yawSens = isTouch ? 0.0052 : 0.0034;
+      const pitchSens = isTouch ? 0.0044 : 0.0028;
+      this.fppTargetYaw -= dx * yawSens;
+      this.fppTargetPitch = THREE.MathUtils.clamp(
+        this.fppTargetPitch - dy * pitchSens,
+        -FPP_MAX_PITCH,
+        FPP_MAX_PITCH
+      );
+      return;
+    }
+
     this.updatePointerNdc(e);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
@@ -819,80 +1230,56 @@ export class RouterSceneController {
     _vPrevWorldPt.copy(_vCurrWorldPt);
     this.prevPointerInitialized = true;
 
-    const now = performance.now();
-    if (now - this.lastHoverCheck < 45) return;
-    this.lastHoverCheck = now;
-
-    const screenHits = this.raycaster.intersectObjects(this.screenPickables, false);
-    let nextHover: string | null = null;
-    if (screenHits.length > 0 && screenHits[0].object.userData.screenTarget) {
-      nextHover = screenHits[0].object.userData.screenTarget as string;
-    } else {
-      const hits = this.raycaster.intersectObjects(this.pickables, false);
-      nextHover =
-        hits.length > 0 ? (hits[0].object.userData.entityId as string) : null;
-    }
-    if (nextHover !== this.hoveredId) {
-      this.hoveredId = nextHover;
-      this.renderer.domElement.style.cursor = nextHover ? 'pointer' : 'grab';
-      this.callbacks.onHoverEntity(nextHover);
-    }
+    this.updateHoverFromRay(this.pointerNdc.x, this.pointerNdc.y);
   };
 
   private onPointerDown = (e: PointerEvent) => {
+    // In Pointer Lock FPP mode, left-click interacts with crosshair target!
+    if (this.isPointerLocked && this.cameraMode === 'fpp') {
+      if (e.button === 0) {
+        this.interactAlongRay(0, 0);
+      }
+      return;
+    }
+    // Ignore secondary canvas fingers while a look swipe is already active
+    if (this.cameraMode === 'fpp' && this.lookPointerId !== null) return;
+
     this.isPointerDown = true;
+    this.lookPointerId = e.pointerId;
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
+    this.lastDragPos.x = e.clientX;
+    this.lastDragPos.y = e.clientY;
     this.updatePointerNdc(e);
+    if (this.cameraMode === 'fpp') {
+      this.cameraGoal = null;
+      this.renderer.domElement.style.cursor = 'grabbing';
+    }
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (this.isPointerLocked) return;
+    if (this.lookPointerId !== null && e.pointerId !== this.lookPointerId) return;
+
     const moved = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
     );
     this.isPointerDown = false;
+    this.lookPointerId = null;
+    if (this.cameraMode === 'fpp') {
+      this.renderer.domElement.style.cursor = this.hoveredId ? 'pointer' : 'grab';
+    }
 
-    if (moved < 6) {
+    const tapThreshold = e.pointerType === 'touch' ? 10 : 6;
+    if (e.type !== 'pointercancel' && moved < tapThreshold && (e.button === 0 || e.pointerType === 'touch')) {
       this.updatePointerNdc(e);
-      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-
-      // 1. Clicking ANY Main Server or Node Rack 3D screen opens it in full-screen immediately!
-      const screenHits = this.raycaster.intersectObjects(this.screenPickables, false);
-      if (screenHits.length > 0) {
-        const targetId = screenHits[0].object.userData.screenTarget as string | undefined;
-        if (targetId) {
-          this.callbacks.onOpenScreen(targetId);
-          this.sound.playUiClick();
-          return;
-        }
-      }
-
-      // 2. Clicking the Wall Switchboard toggles room lights
-      const hits = this.raycaster.intersectObjects(this.pickables, false);
-      if (hits.length > 0 && hits[0].object.userData.entityId === 'switchboard') {
-        this.toggleRoomLights(true);
-        return;
-      }
-
-      _vPointerVel.set(
-        (Math.random() - 0.5) * 0.6,
-        0.2,
-        (Math.random() - 0.5) * 0.6
-      );
-      const touch = this.cablePhysics.applyPointerInteraction(
-        this.raycaster.ray.origin,
-        this.raycaster.ray.direction,
-        _vPointerVel,
-        true
-      );
-      if (touch.touchedCount > 0) {
-        this.triggerCableSound(Math.max(0.28, touch.maxImpulse * 2.2));
-      }
+      this.interactAlongRay(this.pointerNdc.x, this.pointerNdc.y);
     }
   };
 
   private onDoubleClick = (e: MouseEvent) => {
+    if (this.isPointerLocked) return;
     this.updatePointerNdc(e);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.pickables, false);
@@ -919,30 +1306,333 @@ export class RouterSceneController {
     this.sound.playCablePluck(Math.min(1, impulse * 4.0));
   }
 
-  private clampCameraInsideBunker() {
-    const maxR = BUNKER_RADIUS - 2.2;
-    const r = Math.hypot(this.camera.position.x, this.camera.position.z);
-    if (r > maxR) {
-      const s = maxR / r;
-      this.camera.position.x *= s;
-      this.camera.position.z *= s;
+  private onPlayerKeyDown = (e: KeyboardEvent) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const code = e.code;
+    if (
+      code === 'KeyW' ||
+      code === 'KeyA' ||
+      code === 'KeyS' ||
+      code === 'KeyD' ||
+      code === 'KeyQ' ||
+      code === 'KeyE' ||
+      code === 'KeyC' ||
+      code === 'Space' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowDown' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'ShiftLeft' ||
+      code === 'ShiftRight' ||
+      code === 'ControlLeft' ||
+      code === 'ControlRight'
+    ) {
+      if (code === 'Space' && this.cameraMode === 'fpp') {
+        e.preventDefault();
+        if (this.fppFootY <= 0.02 && !this.fppElevatedHold) {
+          this.fppVel.y = FPP_JUMP_VEL;
+        }
+        this.fppElevatedHold = false;
+      }
+      this.pressedKeys.add(code);
+      if (
+        code !== 'ShiftLeft' &&
+        code !== 'ShiftRight' &&
+        code !== 'ControlLeft' &&
+        code !== 'ControlRight'
+      ) {
+        this.cameraGoal = null;
+        if (
+          this.cameraMode === 'fpp' &&
+          (code === 'KeyW' ||
+            code === 'KeyA' ||
+            code === 'KeyS' ||
+            code === 'KeyD' ||
+            code === 'ArrowUp' ||
+            code === 'ArrowDown' ||
+            code === 'ArrowLeft' ||
+            code === 'ArrowRight')
+        ) {
+          // Walking naturally drops back to floor if player was on an elevated overview preset
+          this.fppElevatedHold = false;
+        }
+      }
     }
-    this.camera.position.y = THREE.MathUtils.clamp(
-      this.camera.position.y,
-      1.1,
-      BUNKER_CEILING_Y - 1.35
-    );
-    const tr = Math.hypot(this.controls.target.x, this.controls.target.z);
-    if (tr > maxR - 2) {
-      const s = (maxR - 2) / tr;
-      this.controls.target.x *= s;
-      this.controls.target.z *= s;
+  };
+
+  private onPlayerKeyUp = (e: KeyboardEvent) => {
+    this.pressedKeys.delete(e.code);
+  };
+
+  private onPlayerBlur = () => {
+    this.pressedKeys.clear();
+    this.isPointerDown = false;
+  };
+
+  /**
+   * Projects a 3D point strictly inside the 8 octagonal room walls (with smooth wall-sliding velocity cancellation).
+   */
+  private constrainPointInsideOctagon(
+    pos: THREE.Vector3,
+    maxWallDist: number,
+    vel?: THREE.Vector3
+  ) {
+    // Two passes ensure sharp 45-degree wall corners are resolved cleanly without popping
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < OCTAGON_WALL_NORMALS.length; i++) {
+        const nx = OCTAGON_WALL_NORMALS[i][0];
+        const nz = OCTAGON_WALL_NORMALS[i][1];
+        const dist = pos.x * nx + pos.z * nz;
+        if (dist > maxWallDist) {
+          const push = dist - maxWallDist;
+          pos.x -= push * nx;
+          pos.z -= push * nz;
+          if (vel) {
+            const outwardVel = vel.x * nx + vel.z * nz;
+            if (outwardVel > 0) {
+              vel.x -= outwardVel * nx;
+              vel.z -= outwardVel * nz;
+            }
+          }
+        }
+      }
     }
-    this.controls.target.y = THREE.MathUtils.clamp(
-      this.controls.target.y,
-      0.8,
-      BUNKER_CEILING_Y - 1.5
+  }
+
+  /**
+   * Airtight inside-room boundary + smooth solid obstacle sliding.
+   * Guarantees the camera can NEVER go outside the octagonal walls, below the floor, or above the ceiling.
+   */
+  private constrainInsideRoom(
+    pos: THREE.Vector3,
+    vel?: THREE.Vector3,
+    collideHardware = false
+  ) {
+    // 1. Strict floor & ceiling containment
+    if (pos.y < ROOM_MIN_Y) {
+      pos.y = ROOM_MIN_Y;
+      if (vel && vel.y < 0) vel.y = 0;
+    } else if (pos.y > ROOM_MAX_Y) {
+      pos.y = ROOM_MAX_Y;
+      if (vel && vel.y > 0) vel.y = 0;
+    }
+
+    // 2. Smooth solid collision around central Core Router plinth & Server Node Racks in FPP walk mode
+    if (collideHardware && pos.y < 8.6) {
+      const centerDist = Math.hypot(pos.x, pos.z);
+      if (centerDist < MAIN_PLINTH_COLLIDE_R) {
+        const nx = centerDist > 0.001 ? pos.x / centerDist : 1;
+        const nz = centerDist > 0.001 ? pos.z / centerDist : 0;
+        pos.x = nx * MAIN_PLINTH_COLLIDE_R;
+        pos.z = nz * MAIN_PLINTH_COLLIDE_R;
+        if (vel) {
+          const inward = vel.x * nx + vel.z * nz;
+          if (inward < 0) {
+            vel.x -= inward * nx;
+            vel.z -= inward * nz;
+          }
+        }
+      }
+
+      if (pos.y < 6.4) {
+        for (let i = 0; i < this.nodeRacks.length; i++) {
+          const rackPos = this.nodeRacks[i].position;
+          const dx = pos.x - rackPos.x;
+          const dz = pos.z - rackPos.z;
+          const d = Math.hypot(dx, dz);
+          if (d < NODE_RACK_COLLIDE_R) {
+            const nx = d > 0.001 ? dx / d : 1;
+            const nz = d > 0.001 ? dz / d : 0;
+            pos.x = rackPos.x + nx * NODE_RACK_COLLIDE_R;
+            pos.z = rackPos.z + nz * NODE_RACK_COLLIDE_R;
+            if (vel) {
+              const inward = vel.x * nx + vel.z * nz;
+              if (inward < 0) {
+                vel.x -= inward * nx;
+                vel.z -= inward * nz;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Exact 8-wall octagonal room boundary with smooth sliding (runs LAST so walls always win!)
+    this.constrainPointInsideOctagon(pos, ROOM_MAX_WALL_DIST, vel);
+  }
+
+  /**
+   * AAA First-Person Player movement, smooth damped look, crouch, jump, head-bob, and strict room clamping.
+   */
+  private stepFirstPersonPlayer(dt: number) {
+    // 1. Smoothly damp look yaw & pitch (snappy yet silky micro-smoothing)
+    this.fppYaw = THREE.MathUtils.damp(this.fppYaw, this.fppTargetYaw, 24, dt);
+    this.fppPitch = THREE.MathUtils.damp(this.fppPitch, this.fppTargetPitch, 24, dt);
+
+    // 2. Compute horizontal player wish movement (Keyboard + Analog Virtual Joystick!)
+    const keyFwd =
+      (this.pressedKeys.has('KeyW') || this.pressedKeys.has('ArrowUp') ? 1 : 0) -
+      (this.pressedKeys.has('KeyS') || this.pressedKeys.has('ArrowDown') ? 1 : 0);
+    const keyStrafe =
+      (this.pressedKeys.has('KeyD') || this.pressedKeys.has('ArrowRight') ? 1 : 0) -
+      (this.pressedKeys.has('KeyA') || this.pressedKeys.has('ArrowLeft') ? 1 : 0);
+
+    const fwdInput = THREE.MathUtils.clamp(keyFwd + this.virtualMoveY, -1, 1);
+    const strafeInput = THREE.MathUtils.clamp(keyStrafe + this.virtualMoveX, -1, 1);
+
+    const isCrouching =
+      this.virtualCrouch ||
+      this.pressedKeys.has('KeyC') ||
+      this.pressedKeys.has('ControlLeft') ||
+      this.pressedKeys.has('ControlRight');
+    const isSprinting =
+      !isCrouching &&
+      (this.virtualSprint ||
+        this.pressedKeys.has('ShiftLeft') ||
+        this.pressedKeys.has('ShiftRight')) &&
+      fwdInput > 0.25;
+
+    // Horizontal forward (-sin yaw, -cos yaw) & right (cos yaw, -sin yaw)
+    const sinY = Math.sin(this.fppYaw);
+    const cosY = Math.cos(this.fppYaw);
+    let wishX = -sinY * fwdInput + cosY * strafeInput;
+    let wishZ = -cosY * fwdInput - sinY * strafeInput;
+    const wishLen = Math.hypot(wishX, wishZ);
+    const isMoving = wishLen > 0.01;
+    if (isMoving) {
+      // Preserve analog stick magnitude (light thumb tilt = slow walk, full tilt = full speed!)
+      const analogMag = Math.min(1.0, wishLen);
+      const moveSpeed =
+        FPP_WALK_SPEED *
+        analogMag *
+        (isSprinting ? FPP_SPRINT_MULT : isCrouching ? FPP_CROUCH_MULT : 1.0);
+      wishX = (wishX / wishLen) * moveSpeed;
+      wishZ = (wishZ / wishLen) * moveSpeed;
+    }
+
+    // Crisp ground acceleration & smooth deceleration (zero sluggishness, zero robotic snapping)
+    const accelRate = isMoving ? 15.5 : 12.0;
+    this.fppVel.x = THREE.MathUtils.damp(this.fppVel.x, wishX, accelRate, dt);
+    this.fppVel.z = THREE.MathUtils.damp(this.fppVel.z, wishZ, accelRate, dt);
+
+    // 3. Smooth crouch eye height & jump/gravity vertical physics
+    const targetEye = isCrouching ? FPP_EYE_CROUCH : FPP_EYE_STAND;
+    this.fppEyeHeight = THREE.MathUtils.damp(this.fppEyeHeight, targetEye, 11.5, dt);
+
+    if (!this.fppElevatedHold) {
+      if (this.fppFootY > 0 || this.fppVel.y > 0) {
+        this.fppVel.y -= FPP_GRAVITY * dt;
+        this.fppFootY += this.fppVel.y * dt;
+        if (this.fppFootY <= 0) {
+          this.fppLandingDip = Math.max(-0.22, this.fppVel.y * 0.018);
+          this.fppFootY = 0;
+          this.fppVel.y = 0;
+        }
+      }
+      this.fppPos.y = this.fppFootY + this.fppEyeHeight;
+    }
+    this.fppLandingDip = THREE.MathUtils.damp(this.fppLandingDip, 0, 12.0, dt);
+
+    // 4. Integrate horizontal position & resolve solid hardware + octagonal room walls
+    this.fppPos.x += this.fppVel.x * dt;
+    this.fppPos.z += this.fppVel.z * dt;
+    this.constrainInsideRoom(this.fppPos, this.fppVel, !this.fppElevatedHold);
+
+    // 5. Subtle natural footstep head-bob & micro strafe camera bank
+    const horizSpeed = Math.hypot(this.fppVel.x, this.fppVel.z);
+    const grounded = this.fppFootY <= 0.02 && !this.fppElevatedHold;
+    if (grounded && horizSpeed > 0.35) {
+      const speedRatio = Math.min(1.45, horizSpeed / FPP_WALK_SPEED);
+      this.fppBobPhase += dt * (4.4 + speedRatio * 3.1);
+      const targetBobY = Math.sin(this.fppBobPhase * 2) * 0.052 * Math.min(1.25, speedRatio);
+      const targetBobX = Math.cos(this.fppBobPhase) * 0.026 * Math.min(1.15, speedRatio);
+      this.fppBobY = THREE.MathUtils.damp(this.fppBobY, targetBobY, 14, dt);
+      this.fppBobX = THREE.MathUtils.damp(this.fppBobX, targetBobX, 14, dt);
+    } else {
+      this.fppBobY = THREE.MathUtils.damp(this.fppBobY, 0, 10, dt);
+      this.fppBobX = THREE.MathUtils.damp(this.fppBobX, 0, 10, dt);
+    }
+
+    const targetRoll = -strafeInput * (isSprinting ? 0.018 : 0.011);
+    this.fppRoll = THREE.MathUtils.damp(this.fppRoll, targetRoll, 10, dt);
+
+    // 6. Apply final camera transform (with final room safety clamp!)
+    this.camera.position.set(
+      this.fppPos.x + cosY * this.fppBobX,
+      this.fppPos.y + this.fppBobY + this.fppLandingDip,
+      this.fppPos.z - sinY * this.fppBobX
     );
+    this.constrainInsideRoom(this.camera.position, undefined, false);
+    this.camera.rotation.set(this.fppPitch, this.fppYaw, this.fppRoll, 'YXZ');
+
+    // 7. Subtle dynamic sprint FOV kick + smooth optical wheel zoom
+    const targetFov = THREE.MathUtils.clamp(
+      this.fppBaseFov + (isSprinting && horizSpeed > 2.5 ? 4.5 : 0),
+      FPP_MIN_FOV,
+      FPP_MAX_FOV + 4
+    );
+    if (Math.abs(this.camera.fov - targetFov) > 0.015) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 9.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Keep controls.target synced in front of the player for cable physics & seamless Orbit switching
+    this.camera.getWorldDirection(this.flyForward);
+    this.controls.target
+      .copy(this.camera.position)
+      .addScaledVector(this.flyForward, 8.0);
+  }
+
+  /**
+   * Smooth WASD/Arrow/Q/E movement when in Orbit camera mode (still strictly clamped inside the room!).
+   */
+  private applyOrbitRoomWalkKeys(dt: number) {
+    const keyFwd =
+      (this.pressedKeys.has('KeyW') || this.pressedKeys.has('ArrowUp') ? 1 : 0) -
+      (this.pressedKeys.has('KeyS') || this.pressedKeys.has('ArrowDown') ? 1 : 0);
+    const keyStrafe =
+      (this.pressedKeys.has('KeyD') || this.pressedKeys.has('ArrowRight') ? 1 : 0) -
+      (this.pressedKeys.has('KeyA') || this.pressedKeys.has('ArrowLeft') ? 1 : 0);
+    const fwd = THREE.MathUtils.clamp(keyFwd + this.virtualMoveY, -1, 1);
+    const strafe = THREE.MathUtils.clamp(keyStrafe + this.virtualMoveX, -1, 1);
+    const lift =
+      (this.pressedKeys.has('KeyE') ? 1 : 0) - (this.pressedKeys.has('KeyQ') ? 1 : 0);
+    if (Math.abs(fwd) < 0.01 && Math.abs(strafe) < 0.01 && lift === 0) return;
+
+    const boost =
+      this.virtualSprint ||
+      this.pressedKeys.has('ShiftLeft') ||
+      this.pressedKeys.has('ShiftRight')
+        ? 1.85
+        : 1.0;
+    const speed = 10.0 * boost * dt;
+
+    this.camera.getWorldDirection(this.flyForward);
+    this.flyForward.y = 0;
+    if (this.flyForward.lengthSq() < 0.0001) {
+      this.flyForward.set(0, 0, -1);
+    } else {
+      this.flyForward.normalize();
+    }
+    this.flyRight.crossVectors(this.flyForward, this.camera.up).normalize();
+    this.flyMove
+      .set(0, 0, 0)
+      .addScaledVector(this.flyForward, fwd)
+      .addScaledVector(this.flyRight, strafe);
+    this.flyMove.y += lift;
+
+    if (this.flyMove.lengthSq() > 0) {
+      this.flyMove.normalize().multiplyScalar(speed);
+      this.camera.position.add(this.flyMove);
+      this.controls.target.add(this.flyMove);
+      this.constrainInsideRoom(this.camera.position, undefined, false);
+      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
+      this.controls.target.y = THREE.MathUtils.clamp(
+        this.controls.target.y,
+        0.6,
+        ROOM_MAX_Y - 0.5
+      );
+    }
   }
 
   private onResize = () => {
@@ -1158,67 +1848,108 @@ export class RouterSceneController {
     // 6. Hover Targeting Beam
     this.updateTargetingBeam(activeHover, dt);
 
-    // 7. Smooth Camera Glide / Gentle Patrol Orbit
-    if (this.cameraGoal) {
-      const lambda = 5.2;
-      this.camera.position.x = THREE.MathUtils.damp(
-        this.camera.position.x,
-        this.cameraGoal.position.x,
-        lambda,
-        dt
-      );
-      this.camera.position.y = THREE.MathUtils.damp(
-        this.camera.position.y,
-        this.cameraGoal.position.y,
-        lambda,
-        dt
-      );
-      this.camera.position.z = THREE.MathUtils.damp(
-        this.camera.position.z,
-        this.cameraGoal.position.z,
-        lambda,
-        dt
-      );
-      this.controls.target.x = THREE.MathUtils.damp(
-        this.controls.target.x,
-        this.cameraGoal.target.x,
-        lambda,
-        dt
-      );
-      this.controls.target.y = THREE.MathUtils.damp(
-        this.controls.target.y,
-        this.cameraGoal.target.y,
-        lambda,
-        dt
-      );
-      this.controls.target.z = THREE.MathUtils.damp(
-        this.controls.target.z,
-        this.cameraGoal.target.z,
-        lambda,
-        dt
-      );
+    // 7. First-Person Player (FPP) Movement / Room-Locked Orbit Camera
+    if (this.cameraMode === 'fpp') {
+      if (this.cameraGoal) {
+        const lambda = 5.6;
+        this.fppPos.x = THREE.MathUtils.damp(this.fppPos.x, this.cameraGoal.position.x, lambda, dt);
+        this.fppPos.y = THREE.MathUtils.damp(this.fppPos.y, this.cameraGoal.position.y, lambda, dt);
+        this.fppPos.z = THREE.MathUtils.damp(this.fppPos.z, this.cameraGoal.position.z, lambda, dt);
+        this.constrainInsideRoom(this.fppPos, undefined, false);
+        this.fppFootY = Math.max(0, this.fppPos.y - this.fppEyeHeight);
 
-      if (
-        this.camera.position.distanceTo(this.cameraGoal.position) < 0.08 &&
-        this.controls.target.distanceTo(this.cameraGoal.target) < 0.06
-      ) {
-        this.cameraGoal = null;
+        const goalAngles = computeLookAngles(this.fppPos, this.cameraGoal.target);
+        const yawStep = shortestAngleDelta(this.fppYaw, goalAngles.yaw);
+        this.fppYaw += yawStep * (1 - Math.exp(-lambda * dt));
+        this.fppPitch = THREE.MathUtils.damp(this.fppPitch, goalAngles.pitch, lambda, dt);
+        this.fppTargetYaw = this.fppYaw;
+        this.fppTargetPitch = this.fppPitch;
+        this.fppRoll = THREE.MathUtils.damp(this.fppRoll, 0, 10, dt);
+
+        this.camera.position.copy(this.fppPos);
+        this.camera.rotation.set(this.fppPitch, this.fppYaw, this.fppRoll, 'YXZ');
+        this.controls.target.copy(this.cameraGoal.target);
+
+        if (
+          this.fppPos.distanceTo(this.cameraGoal.position) < 0.09 &&
+          Math.abs(yawStep) < 0.015 &&
+          Math.abs(this.fppPitch - goalAngles.pitch) < 0.015
+        ) {
+          this.cameraGoal = null;
+        }
+      } else {
+        this.stepFirstPersonPlayer(dt);
       }
-    } else if (
-      this.autoOrbit &&
-      !this.isPointerDown &&
-      !this.handControlActive &&
-      !this.isSoftwareGl
-    ) {
-      _vOffset.subVectors(this.camera.position, this.controls.target);
-      _spherical.setFromVector3(_vOffset);
-      _spherical.theta += dt * 0.075;
-      _vOffset.setFromSpherical(_spherical);
-      this.camera.position.copy(this.controls.target).add(_vOffset);
-    }
+    } else {
+      if (this.cameraGoal) {
+        const lambda = 5.2;
+        this.camera.position.x = THREE.MathUtils.damp(
+          this.camera.position.x,
+          this.cameraGoal.position.x,
+          lambda,
+          dt
+        );
+        this.camera.position.y = THREE.MathUtils.damp(
+          this.camera.position.y,
+          this.cameraGoal.position.y,
+          lambda,
+          dt
+        );
+        this.camera.position.z = THREE.MathUtils.damp(
+          this.camera.position.z,
+          this.cameraGoal.position.z,
+          lambda,
+          dt
+        );
+        this.controls.target.x = THREE.MathUtils.damp(
+          this.controls.target.x,
+          this.cameraGoal.target.x,
+          lambda,
+          dt
+        );
+        this.controls.target.y = THREE.MathUtils.damp(
+          this.controls.target.y,
+          this.cameraGoal.target.y,
+          lambda,
+          dt
+        );
+        this.controls.target.z = THREE.MathUtils.damp(
+          this.controls.target.z,
+          this.cameraGoal.target.z,
+          lambda,
+          dt
+        );
 
-    this.clampCameraInsideBunker();
-    this.controls.update();
+        if (
+          this.camera.position.distanceTo(this.cameraGoal.position) < 0.08 &&
+          this.controls.target.distanceTo(this.cameraGoal.target) < 0.06
+        ) {
+          this.cameraGoal = null;
+        }
+      } else if (
+        this.autoOrbit &&
+        !this.isPointerDown &&
+        !this.handControlActive &&
+        !this.isSoftwareGl
+      ) {
+        _vOffset.subVectors(this.camera.position, this.controls.target);
+        _spherical.setFromVector3(_vOffset);
+        _spherical.theta += dt * 0.075;
+        _vOffset.setFromSpherical(_spherical);
+        this.camera.position.copy(this.controls.target).add(_vOffset);
+      }
+
+      this.applyOrbitRoomWalkKeys(dt);
+      this.controls.update();
+      // Ironclad room boundary enforcement — camera can NEVER leave the room!
+      this.constrainInsideRoom(this.camera.position, undefined, false);
+      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
+      this.controls.target.y = THREE.MathUtils.clamp(
+        this.controls.target.y,
+        0.6,
+        ROOM_MAX_Y - 0.5
+      );
+    }
 
     if (this.showLabels && now - this.lastLabelEmit > 48) {
       this.lastLabelEmit = now;
@@ -1320,14 +2051,22 @@ export class RouterSceneController {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
 
+    this.exitPointerLock();
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerUp);
+    dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
     dom.removeEventListener('dblclick', this.onDoubleClick);
     dom.removeEventListener('webglcontextlost', this.onWebglContextLost);
     dom.removeEventListener('webglcontextrestored', this.onWebglContextRestored);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onPlayerKeyDown);
+    window.removeEventListener('keyup', this.onPlayerKeyUp);
+    window.removeEventListener('blur', this.onPlayerBlur);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
 
     this.controls.removeEventListener('start', this.onControlsStart);
     this.controls.dispose();

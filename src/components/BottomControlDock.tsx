@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AudioChannelConfig,
+  CameraMode,
   CameraPreset,
   HandTrackingStatus,
   RouterSummary,
@@ -15,6 +16,7 @@ import {
   ChevronDownFill,
   ChevronUpFill,
   CloseFill,
+  CrosshairFill,
   DropletsFill,
   FanFill,
   HandFill,
@@ -52,6 +54,8 @@ interface BottomControlDockProps {
   selectedId: string | null;
   collapsed: boolean;
   handStatus: HandTrackingStatus;
+  pointerLocked: boolean;
+  showJoystick: boolean;
   onToggleCollapse: () => void;
   onToggleHandControl: () => void;
   onToggleRoomLights: () => void;
@@ -62,6 +66,10 @@ interface BottomControlDockProps {
   onToggleAutoOrbit: () => void;
   onToggleSound: () => void;
   onToggleAudioChannel: (key: keyof AudioChannelConfig) => void;
+  onSelectCameraMode: (mode: CameraMode) => void;
+  onTogglePointerLock: () => void;
+  onToggleJoystick: () => void;
+  onOpenHelp: () => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onSelectEntity: (id: string | null) => void;
   onFocusEntity: (id: string) => void;
@@ -120,6 +128,8 @@ export function BottomControlDock({
   selectedId,
   collapsed,
   handStatus,
+  pointerLocked,
+  showJoystick,
   onToggleCollapse,
   onToggleHandControl,
   onToggleRoomLights,
@@ -130,6 +140,10 @@ export function BottomControlDock({
   onToggleAutoOrbit,
   onToggleSound,
   onToggleAudioChannel,
+  onSelectCameraMode,
+  onTogglePointerLock,
+  onToggleJoystick,
+  onOpenHelp,
   onSelectCameraPreset,
   onSelectEntity,
   onFocusEntity,
@@ -408,6 +422,25 @@ export function BottomControlDock({
                   <Kbd>R</Kbd>
                 </TooltipPopup>
               </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="secondary"
+                      size="icon-xs"
+                      onClick={onOpenHelp}
+                      aria-label="Show PC and Mobile controls"
+                    />
+                  }
+                >
+                  <span className="font-mono text-[11px] font-bold leading-none">?</span>
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  <span>PC &amp; Mobile controls</span>
+                  <Kbd>?</Kbd>
+                </TooltipPopup>
+              </Tooltip>
             </div>
           </div>
 
@@ -460,16 +493,90 @@ export function BottomControlDock({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <Toggle
-                    variant="outline"
-                    size="xs"
-                    pressed={controls.autoOrbit}
-                    onPressedChange={() => onToggleAutoOrbit()}
-                    aria-label="Toggle auto orbit"
-                  >
-                    <OrbitFill className="size-3" />
-                    <span>Orbit: {controls.autoOrbit ? 'On' : 'Off'}</span>
-                  </Toggle>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant={controls.cameraMode === 'fpp' ? 'info' : 'secondary'}
+                          size="xs"
+                          onClick={() =>
+                            onSelectCameraMode(controls.cameraMode === 'fpp' ? 'orbit' : 'fpp')
+                          }
+                          aria-pressed={controls.cameraMode === 'fpp'}
+                        />
+                      }
+                    >
+                      {controls.cameraMode === 'fpp' ? (
+                        <CrosshairFill className="size-3" />
+                      ) : (
+                        <OrbitFill className="size-3" />
+                      )}
+                      <span>{controls.cameraMode === 'fpp' ? 'FPP Walk' : 'Orbit'}</span>
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">
+                      <span>
+                        {controls.cameraMode === 'fpp'
+                          ? 'First-person walk (WASD, Shift, C, Space) · click for Orbit'
+                          : 'Switch to First-Person Player mode'}
+                      </span>
+                      <Kbd>V</Kbd>
+                    </TooltipPopup>
+                  </Tooltip>
+
+                  {controls.cameraMode === 'fpp' ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant={pointerLocked ? 'success' : 'secondary'}
+                            size="xs"
+                            onClick={onTogglePointerLock}
+                            aria-pressed={pointerLocked}
+                          />
+                        }
+                      >
+                        <CrosshairFill className="size-3" />
+                        <span>{pointerLocked ? 'Locked' : 'Mouse Look'}</span>
+                      </TooltipTrigger>
+                      <TooltipPopup side="top">
+                        <span>Lock mouse for 360° FPS look (ESC to unlock)</span>
+                        <Kbd>F</Kbd>
+                      </TooltipPopup>
+                    </Tooltip>
+                  ) : (
+                    <Toggle
+                      variant="outline"
+                      size="xs"
+                      pressed={controls.autoOrbit}
+                      onPressedChange={() => onToggleAutoOrbit()}
+                      aria-label="Toggle auto orbit"
+                    >
+                      <OrbitFill className="size-3" />
+                      <span>Auto: {controls.autoOrbit ? 'On' : 'Off'}</span>
+                    </Toggle>
+                  )}
+
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant={showJoystick ? 'info' : 'secondary'}
+                          size="xs"
+                          onClick={onToggleJoystick}
+                          aria-pressed={showJoystick}
+                        />
+                      }
+                    >
+                      <svg viewBox="0 0 24 24" fill="currentColor" className="size-3" aria-hidden="true">
+                        <path d="M12 2.5a3.5 3.5 0 1 1-1.15 6.81v3.72c3.82.22 6.9 1.66 6.9 3.97 0 2.48-3.47 4.5-7.75 4.5S2.25 19.48 2.25 17c0-2.31 3.08-3.75 6.9-3.97V9.31A3.5 3.5 0 0 1 12 2.5Zm0 12.6c-3.15 0-5.65 1.05-5.65 1.9 0 .85 2.5 1.9 5.65 1.9s5.65-1.05 5.65-1.9c0-.85-2.5-1.9-5.65-1.9Z" />
+                      </svg>
+                      <span>Joystick</span>
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">
+                      <span>{showJoystick ? 'Hide touch joystick' : 'Show touch joystick'}</span>
+                      <Kbd>J</Kbd>
+                    </TooltipPopup>
+                  </Tooltip>
 
                   <Tooltip>
                     <TooltipTrigger

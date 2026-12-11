@@ -103,6 +103,19 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
   return current + diff * (1 - Math.exp(-lambda * dt));
 }
 
+function dampRot(
+  obj: THREE.Object3D,
+  tx: number,
+  ty: number,
+  tz: number,
+  lambda: number,
+  dt: number
+) {
+  obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, tx, lambda, dt);
+  obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, ty, lambda, dt);
+  obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, tz, lambda, dt);
+}
+
 /**
  * Helper to create a smooth chamfered octagonal/polygonal extruded hull (zero sharp boxes!)
  */
@@ -244,74 +257,91 @@ export function buildServerCrewAndRobots(
   );
 
   // Sculpted 3D Technician Equipment Geometries (mounted directly to PLY skeleton bones!)
-  // Safety Hard Hat (dome + curved brim + top ridge + front LED headlamp)
+  // Solid Sculpted Safety Hard Hat / Cap (BOTTOM-TO-TOP LatheGeometry for proper outward normals + smooth curved front visor bill!)
   const hardHatDomePts = [
-    new THREE.Vector2(0.001, 0.25),
-    new THREE.Vector2(0.14, 0.235),
-    new THREE.Vector2(0.22, 0.16),
-    new THREE.Vector2(0.245, 0.04),
-    new THREE.Vector2(0.252, -0.02),
-    new THREE.Vector2(0.275, -0.03),
+    new THREE.Vector2(0.195, -0.015), // inner sweatband lip
+    new THREE.Vector2(0.242, -0.015), // flared outer safety rim
+    new THREE.Vector2(0.245, 0.005),
+    new THREE.Vector2(0.222, 0.025),  // lower shell wall
+    new THREE.Vector2(0.214, 0.095),  // mid dome
+    new THREE.Vector2(0.184, 0.165),  // upper crown curve
+    new THREE.Vector2(0.115, 0.212),
+    new THREE.Vector2(0.001, 0.226),  // smooth apex
   ];
-  const hardHatDomeGeo = trackGeo(new THREE.LatheGeometry(hardHatDomePts, 20));
-  hardHatDomeGeo.scale(0.96, 1.0, 1.12);
+  const hardHatDomeGeo = trackGeo(new THREE.LatheGeometry(hardHatDomePts, 24));
+  hardHatDomeGeo.scale(0.96, 1.0, 1.08);
+
+  // Smooth beveled crescent front visor bill (solid ExtrudeGeometry, zero open pie-slices!)
+  const brimShape = new THREE.Shape();
+  brimShape.absarc(0, 0, 0.225, -Math.PI * 0.36, Math.PI * 0.36, false);
+  brimShape.quadraticCurveTo(0.28, 0.21, 0.34, 0.0);
+  brimShape.quadraticCurveTo(0.28, -0.21, Math.cos(-Math.PI * 0.36) * 0.225, Math.sin(-Math.PI * 0.36) * 0.225);
   const hardHatBrimGeo = trackGeo(
-    new THREE.CylinderGeometry(0.26, 0.29, 0.024, 18, 1, false, -0.95, 1.9)
+    new THREE.ExtrudeGeometry(brimShape, {
+      depth: 0.018,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+      curveSegments: 16,
+    })
   );
-  const hardHatRidgeGeo = trackGeo(createBeveledPillGeometry(0.095, 0.045, 0.44, 0.03, 0.012));
-  const headlampBodyGeo = trackGeo(createBeveledPillGeometry(0.11, 0.06, 0.05, 0.02, 0.01));
-  const headlampLensGeo = trackGeo(new THREE.PlaneGeometry(0.078, 0.034));
+  // Rotate so the bill extends along +Z (forward over brow!) and lies flat in XZ
+  hardHatBrimGeo.rotateX(Math.PI / 2);
+  hardHatBrimGeo.rotateY(-Math.PI / 2);
+
+  const hardHatRidgeGeo = trackGeo(createBeveledPillGeometry(0.068, 0.032, 0.34, 0.024, 0.01));
+  const headlampBodyGeo = trackGeo(createBeveledPillGeometry(0.092, 0.048, 0.042, 0.016, 0.008));
+  const headlampLensGeo = trackGeo(new THREE.PlaneGeometry(0.066, 0.028));
 
   // NOC Over-Head Comms Headset + Protective Tech Safety Glasses
-  const headsetBandGeo = trackGeo(new THREE.TorusGeometry(0.23, 0.02, 8, 20, Math.PI));
-  const headsetCupGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.062, 0.042, 14));
+  const headsetBandGeo = trackGeo(new THREE.TorusGeometry(0.218, 0.016, 8, 22, Math.PI));
+  const headsetCupGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.056, 0.038, 14));
   const micBoomCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.22, -0.01, 0.02),
-    new THREE.Vector3(-0.21, -0.09, 0.16),
-    new THREE.Vector3(-0.08, -0.11, 0.26),
+    new THREE.Vector3(-0.205, -0.01, 0.02),
+    new THREE.Vector3(-0.195, -0.08, 0.14),
+    new THREE.Vector3(-0.075, -0.095, 0.23),
   ]);
-  const micBoomGeo = trackGeo(new THREE.TubeGeometry(micBoomCurve, 10, 0.009, 6, false));
+  const micBoomGeo = trackGeo(new THREE.TubeGeometry(micBoomCurve, 10, 0.008, 6, false));
   const techVisorGlassGeo = trackGeo(
-    new THREE.CylinderGeometry(0.215, 0.215, 0.072, 16, 1, true, -0.68, 1.36)
+    new THREE.CylinderGeometry(0.222, 0.222, 0.064, 18, 1, true, -0.62, 1.24)
   );
 
   // Industrial Technician Utility Belt + Side Tool Pouches + Walkie-Talkie Radio + Kouzu ID Badge
-  const waistBeltGeo = trackGeo(new THREE.TorusGeometry(0.36, 0.046, 8, 20));
+  const waistBeltGeo = trackGeo(new THREE.TorusGeometry(0.355, 0.038, 8, 22));
   waistBeltGeo.scale(1.06, 0.72, 1.0);
-  const beltBuckleGeo = trackGeo(createBeveledPillGeometry(0.13, 0.095, 0.045, 0.02, 0.01));
-  const toolPouchGeo = trackGeo(createBeveledPillGeometry(0.16, 0.22, 0.11, 0.035, 0.014));
-  const radioBodyGeo = trackGeo(createBeveledPillGeometry(0.085, 0.19, 0.06, 0.02, 0.008));
-  const radioAntGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.011, 0.22, 6));
-  const lanyardBadgeGeo = trackGeo(createBeveledPillGeometry(0.115, 0.155, 0.022, 0.02, 0.005));
-  const lanyardStrapCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.14, 0.96, 0.08),
-    new THREE.Vector3(-0.06, 0.76, 0.26),
-    new THREE.Vector3(0.08, 0.62, 0.29),
-    new THREE.Vector3(0.15, 0.82, 0.22),
-    new THREE.Vector3(0.13, 0.96, 0.06),
-  ]);
-  const lanyardStrapGeo = trackGeo(new THREE.TubeGeometry(lanyardStrapCurve, 14, 0.009, 6, false));
-
-  // Raised Reflective Chest/Waist Safety Bands for Roaming Technicians
-  const reflectiveBandGeo = trackGeo(new THREE.TorusGeometry(0.37, 0.024, 6, 20));
-  reflectiveBandGeo.scale(1.08, 0.72, 1.0);
+  const beltBuckleGeo = trackGeo(createBeveledPillGeometry(0.12, 0.088, 0.04, 0.018, 0.009));
+  const toolPouchGeo = trackGeo(createBeveledPillGeometry(0.15, 0.2, 0.1, 0.03, 0.012));
+  const radioBodyGeo = trackGeo(createBeveledPillGeometry(0.08, 0.175, 0.055, 0.018, 0.008));
+  const radioAntGeo = trackGeo(new THREE.CylinderGeometry(0.006, 0.01, 0.2, 6));
+  const lanyardBadgeGeo = trackGeo(createBeveledPillGeometry(0.11, 0.148, 0.02, 0.018, 0.005));
 
   // Rugged Curved Handheld Diagnostic Tablet + Ergonomic Thermal Rack Scanner
-  const tabletHullGeo = trackGeo(createBeveledPillGeometry(0.52, 0.36, 0.04, 0.05, 0.012));
-  const tabletScreenGeo = trackGeo(new THREE.PlaneGeometry(0.44, 0.28));
-  const scannerBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.046, 0.34, 12));
-  const scannerGripGeo = trackGeo(new THREE.CapsuleGeometry(0.034, 0.14, 5, 8));
-  const techBeamGeo = trackGeo(new THREE.ConeGeometry(0.62, 2.25, 18, 1, true));
+  const tabletHullGeo = trackGeo(createBeveledPillGeometry(0.48, 0.33, 0.038, 0.045, 0.01));
+  const tabletScreenGeo = trackGeo(new THREE.PlaneGeometry(0.41, 0.26));
+  const scannerBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.044, 0.32, 12));
+  const scannerGripGeo = trackGeo(new THREE.CapsuleGeometry(0.032, 0.13, 5, 8));
+  const techBeamGeo = trackGeo(new THREE.ConeGeometry(0.58, 2.2, 18, 1, true));
 
   // Shared Studio PBR Materials for Technician Gear
   const hiVisVestMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xe67e0a, roughness: 0.56, metalness: 0.08 })
   );
   const hardHatWhiteMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xeaf0f6, roughness: 0.28, metalness: 0.18 })
+    new THREE.MeshStandardMaterial({
+      color: 0xeaf0f6,
+      roughness: 0.28,
+      metalness: 0.16,
+      side: THREE.DoubleSide,
+    })
   );
   const hardHatAmberMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.18 })
+    new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.3,
+      metalness: 0.16,
+      side: THREE.DoubleSide,
+    })
   );
   const hiVisReflectMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -509,13 +539,13 @@ export function buildServerCrewAndRobots(
         w1 = pelvisW > 0.001 ? legW * (1 - shinW) : legW * shinW;
         i2 = kneeIdx;
         w2 = pelvisW > 0.001 ? legW * shinW : 0;
-      } else if (ax > 19.5 && ry > 93.0) {
-        // Arms: left (3/4) or right (5/6), smoothly blended at shoulder (19.5..24.5) and elbow (34..42)
+      } else if (ax > 18.0 && ry > 93.0) {
+        // Arms: left (3/4) or right (5/6), wide organic blend at shoulder (18.0..27.0) and elbow (33.5..43.0)
         const isRight = rx >= 0;
         const shIdx = isRight ? 5 : 3;
         const elIdx = isRight ? 6 : 4;
-        const armBlend = THREE.MathUtils.smoothstep(ax, 19.5, 25.0);
-        const forearmBlend = THREE.MathUtils.smoothstep(ax, 33.5, 42.5);
+        const armBlend = THREE.MathUtils.smoothstep(ax, 18.0, 27.0);
+        const forearmBlend = THREE.MathUtils.smoothstep(ax, 33.5, 43.0);
         i0 = 1; // spine
         w0 = 1 - armBlend;
         i1 = shIdx;
@@ -715,23 +745,12 @@ export function buildServerCrewAndRobots(
       sk.pelvis.add(pouch);
     }
 
-    // 2. Chest Gear on Spine Bone (Glowing Kouzu ID Lanyard + Reflective Vest Bands + Shoulder Radio)
+    // 2. Chest Gear on Spine Bone (Glowing Kouzu ID Badge + Shoulder Radio)
     const badge = new THREE.Mesh(lanyardBadgeGeo, badgeCyanMat);
-    badge.position.set(8.8 * S, (128.0 - 102.0) * S, 13.6 * S);
+    badge.position.set(8.6 * S, (128.0 - 102.0) * S, 13.7 * S);
     sk.torso.add(badge);
 
-    const lanyard = new THREE.Mesh(lanyardStrapGeo, darkMetalMat);
-    lanyard.position.set(0, 0.04, 0.02);
-    sk.torso.add(lanyard);
-
     if (opts.withHiVisVest) {
-      for (const bandCm of [115.0, 129.0]) {
-        const band = new THREE.Mesh(reflectiveBandGeo, hiVisReflectMat);
-        band.rotation.x = Math.PI / 2;
-        band.position.set(0, (bandCm - 102.0) * S, 0.02);
-        sk.torso.add(band);
-      }
-
       // Clip-on two-way comms radio on technician shoulder
       const radio = new THREE.Group();
       radio.position.set(-13.8 * S, (137.0 - 102.0) * S, 9.8 * S);
@@ -742,48 +761,53 @@ export function buildServerCrewAndRobots(
       sk.torso.add(radio);
     }
 
-    // 3. Head Gear on Head Bone (Hard Hat + Headlamp + Safety Visor OR NOC Comms Headset)
-    const headCenterY = (162.5 - 151.0) * S;
-    const headCenterZ = 2.2 * S;
+    // 3. Head Gear on Head Bone (Fitted Sculpted Safety Hard Hat + Headlamp OR NOC Comms Headset)
+    const headMidY = (161.2 - 151.0) * S;
+    const headMidZ = (4.4 - 3.0) * S; // exact cranium mid-Z relative to head bone
 
     if (opts.withHiVisVest) {
-      // Sculpted Kouzu Technician Safety Hard Hat with Front LED Headlamp
+      // Solid Sculpted Kouzu Safety Hard Hat snug on cranium (Y = 164..176cm) with curved front bill!
       const hatGroup = new THREE.Group();
-      hatGroup.position.set(0, headCenterY + 0.07, headCenterZ);
+      hatGroup.position.set(0, (164.6 - 151.0) * S, headMidZ);
+      hatGroup.rotation.x = -0.07; // slight natural back tilt like a real safety hard hat
       const hatMat = opts.variantIdx % 2 === 0 ? hardHatWhiteMat : hardHatAmberMat;
+
       const dome = new THREE.Mesh(hardHatDomeGeo, hatMat);
       dome.castShadow = !isSoftwareGl;
       hatGroup.add(dome);
+
       const brim = new THREE.Mesh(hardHatBrimGeo, hatMat);
-      brim.position.set(0, -0.02, 0.06);
+      brim.position.set(0, -0.008, 0.02);
+      brim.rotation.x = 0.08;
       hatGroup.add(brim);
+
       const ridge = new THREE.Mesh(hardHatRidgeGeo, hatMat);
-      ridge.position.set(0, 0.23, 0.0);
+      ridge.position.set(0, 0.215, 0.0);
       hatGroup.add(ridge);
 
       const lamp = new THREE.Mesh(headlampBodyGeo, darkMetalMat);
-      lamp.position.set(0, 0.06, 0.27);
+      lamp.position.set(0, 0.075, 0.242);
       hatGroup.add(lamp);
       const lens = new THREE.Mesh(headlampLensGeo, headlampGlowMat);
-      lens.position.set(0, 0.06, 0.302);
+      lens.position.set(0, 0.075, 0.268);
       hatGroup.add(lens);
       sk.head.add(hatGroup);
 
-      // Protective Tech Safety Eyewear
+      // Protective Anti-Glare Tech Safety Eyewear aligned over eyes
       const visor = new THREE.Mesh(techVisorGlassGeo, visorTintMat);
-      visor.position.set(0, headCenterY - 0.02, headCenterZ + 0.03);
+      visor.position.set(0, (160.2 - 151.0) * S, headMidZ + 0.01);
       sk.head.add(visor);
     } else {
-      // NOC Operations Over-Head Comms Headset + Mic Boom
+      // NOC Operations Over-Head Comms Headset + Mic Boom hugged cleanly to cranium & ears
       const headsetGroup = new THREE.Group();
-      headsetGroup.position.set(0, headCenterY, headCenterZ);
+      headsetGroup.position.set(0, headMidY, headMidZ);
       const band = new THREE.Mesh(headsetBandGeo, darkMetalMat);
-      band.position.set(0, 0.04, 0);
+      band.position.set(0, 0.02, 0);
       headsetGroup.add(band);
       for (const side of [-1, 1]) {
         const cup = new THREE.Mesh(headsetCupGeo, darkMetalMat);
         cup.rotation.z = Math.PI / 2;
-        cup.position.set(side * 0.215, -0.01, 0.02);
+        cup.position.set(side * 0.202, -0.01, 0.01);
         headsetGroup.add(cup);
       }
       headsetGroup.add(new THREE.Mesh(micBoomGeo, darkMetalMat));
@@ -791,29 +815,27 @@ export function buildServerCrewAndRobots(
 
       if (opts.variantIdx % 2 === 0) {
         const visor = new THREE.Mesh(techVisorGlassGeo, visorTintMat);
-        visor.position.set(0, headCenterY - 0.02, headCenterZ + 0.03);
+        visor.position.set(0, (160.2 - 151.0) * S, headMidZ + 0.01);
         sk.head.add(visor);
       }
     }
 
     // 4. Handheld Diagnostic Tablet & Laser Rack Scanner on Roaming Technicians' Hands
     if (opts.withTools) {
-      // Left hand offset relative to elbowL (-38, 121, 1.5) -> hand (~-58, 105, 19)
       const handLPos = new THREE.Vector3(-20.0 * S, -16.0 * S, 17.5 * S);
       const tablet = new THREE.Group();
       tablet.position.copy(handLPos);
-      tablet.rotation.set(-0.55, 0.38, -0.45);
+      tablet.rotation.set(-0.48, 0.34, -0.42);
       tablet.add(new THREE.Mesh(tabletHullGeo, darkMetalMat));
       const tScr = new THREE.Mesh(tabletScreenGeo, tabletGlowMat);
       tScr.position.z = 0.022;
       tablet.add(tScr);
       sk.elbowL.add(tablet);
 
-      // Right hand offset relative to elbowR (+38, 121, 1.5) -> hand (~+58, 105, 19)
       const handRPos = new THREE.Vector3(20.0 * S, -16.0 * S, 17.5 * S);
       const scannerGroup = new THREE.Group();
       scannerGroup.position.copy(handRPos);
-      scannerGroup.rotation.set(0.1, -0.25, 0.65);
+      scannerGroup.rotation.set(0.08, -0.22, 0.58);
       const barrel = new THREE.Mesh(scannerBarrelGeo, darkMetalMat);
       barrel.rotation.x = Math.PI / 2;
       barrel.position.z = 0.08;
@@ -835,7 +857,7 @@ export function buildServerCrewAndRobots(
       );
       const scanBeam = new THREE.Mesh(techBeamGeo, scanBeamMat);
       scanBeam.rotation.x = -Math.PI / 2;
-      scanBeam.position.set(0, 0, 1.38);
+      scanBeam.position.set(0, 0, 1.32);
       scannerGroup.add(scanBeam);
       sk.elbowR.add(scannerGroup);
 
@@ -858,20 +880,25 @@ export function buildServerCrewAndRobots(
     parts.pelvisBaseY = PLY_PELVIS_Y;
     parts.ready = true;
 
-    // Apply immediate seated pose for NOC desk technicians
+    // Apply immediate natural initial pose (seated for NOC desk techs, relaxed standing for floor techs)
     if (opts.isSeated) {
-      parts.pelvis.position.set(0, 1.18, -0.08);
-      parts.torso.rotation.x = 0.08;
+      parts.pelvis.position.set(0, 1.16, -0.05);
+      parts.torso.rotation.set(0.06, 0, 0);
 
-      parts.hipL.rotation.set(-1.46, 0.06, 0);
-      parts.kneeL.rotation.set(1.46, 0, 0);
-      parts.hipR.rotation.set(-1.46, -0.06, 0);
-      parts.kneeR.rotation.set(1.46, 0, 0);
+      parts.hipL.rotation.set(-1.42, 0.05, 0);
+      parts.kneeL.rotation.set(1.42, 0, 0);
+      parts.hipR.rotation.set(-1.42, -0.05, 0);
+      parts.kneeR.rotation.set(1.42, 0, 0);
 
-      parts.shoulderL.rotation.set(-0.56, 0.08, 0.72);
-      parts.elbowL.rotation.set(-0.56, 0.16, 0.12);
-      parts.shoulderR.rotation.set(-0.56, -0.08, -0.72);
-      parts.elbowR.rotation.set(-0.56, -0.16, -0.12);
+      parts.shoulderL.rotation.set(-0.48, 0.08, 0.62);
+      parts.elbowL.rotation.set(-0.46, 0.14, 0.08);
+      parts.shoulderR.rotation.set(-0.48, -0.08, -0.62);
+      parts.elbowR.rotation.set(-0.46, -0.14, -0.08);
+    } else {
+      parts.shoulderL.rotation.set(-0.34, 0.12, 0.6);
+      parts.elbowL.rotation.set(-0.36, 0.18, 0.06);
+      parts.shoulderR.rotation.set(0.0, 0.0, -0.64);
+      parts.elbowR.rotation.set(-0.16, 0.0, 0.0);
     }
   };
 
@@ -1428,53 +1455,47 @@ export function buildServerCrewAndRobots(
     coreLoad: number,
     spikeActive: boolean
   ) => {
-    // 1. Animate 6 Seated NOC Technicians (sloyd-human.ply skinned skeletons!)
+    // 1. Animate 6 Seated NOC Technicians (calm, natural human posture, glancing & subtle typing!)
     for (let i = 0; i < seatedOperators.length; i++) {
       const op = seatedOperators[i];
       const p = op.parts;
       if (!p.ready) continue;
       const t = elapsed + op.phase;
-      const urgency = spikeActive ? 1.55 : 1.0;
+      const breath = Math.sin(t * 1.15);
 
-      p.torso.rotation.x = 0.08 + Math.sin(t * 1.4) * 0.025 + (spikeActive ? 0.05 : 0);
-      p.torso.rotation.y = Math.sin(t * 0.42) * 0.065;
-
-      const glanceYaw = Math.sin(t * 0.68) * 0.28 + Math.sin(t * 0.23) * 0.12;
-      const glancePitch = -0.05 + Math.max(0, Math.sin(t * 0.35 - 0.8)) * -0.22;
-      p.head.rotation.y = glanceYaw;
-      p.head.rotation.x = glancePitch;
-
-      const typingBurst = Math.sin(t * 0.8) > -0.35 ? 1 : 0.25;
-      p.shoulderL.rotation.set(
-        -0.56 + Math.cos(t * 4.7 * urgency) * 0.026 * typingBurst,
-        0.08,
-        0.72
-      );
-      p.elbowL.rotation.set(
-        -0.56 + Math.sin(t * 9.5 * urgency) * 0.065 * typingBurst,
-        0.16,
-        0.12
+      dampRot(
+        p.torso,
+        0.055 + breath * 0.014 + (spikeActive ? 0.025 : 0),
+        Math.sin(t * 0.34) * 0.045,
+        0,
+        5,
+        dt
       );
 
-      const usingMouse = Math.sin(t * 0.55) > 0.3;
+      // Natural slow glances across left/center/right monitors and up to the cinema wall display
+      const glanceYaw = Math.sin(t * 0.42) * 0.22 + Math.sin(t * 0.17) * 0.1;
+      const glancePitch = -0.03 - Math.max(0, Math.sin(t * 0.26 - 0.9)) * 0.16;
+      dampRot(p.head, glancePitch, glanceYaw, Math.sin(t * 0.31) * 0.025, 4.5, dt);
+
+      // Subtle, realistic human typing & mouse motion (zero wild arm flapping!)
+      const isTyping = Math.sin(t * 0.55) > -0.25;
+      const typeTapL = isTyping ? Math.sin(t * 5.2) * 0.018 : 0;
+      const typeTapR = isTyping ? Math.cos(t * 5.6) * 0.018 : 0;
+
+      dampRot(p.shoulderL, -0.48 + breath * 0.01, 0.08, 0.62, 6, dt);
+      dampRot(p.elbowL, -0.46 + typeTapL, 0.14, 0.08, 9, dt);
+
+      const usingMouse = Math.sin(t * 0.45) > 0.35;
       if (usingMouse) {
-        p.shoulderR.rotation.set(-0.54, -0.18 + Math.sin(t * 2.6) * 0.06, -0.7);
-        p.elbowR.rotation.set(-0.48 + Math.cos(t * 2.1) * 0.035, -0.16, -0.12);
+        dampRot(p.shoulderR, -0.46, -0.14 + Math.sin(t * 1.4) * 0.03, -0.61, 5, dt);
+        dampRot(p.elbowR, -0.42 + Math.cos(t * 1.6) * 0.015, -0.14, -0.08, 6, dt);
       } else {
-        p.shoulderR.rotation.set(
-          -0.56 + Math.sin(t * 4.9 * urgency) * 0.026 * typingBurst,
-          -0.08,
-          -0.72
-        );
-        p.elbowR.rotation.set(
-          -0.56 + Math.cos(t * 10.2 * urgency) * 0.065 * typingBurst,
-          -0.16,
-          -0.12
-        );
+        dampRot(p.shoulderR, -0.48 + breath * 0.01, -0.08, -0.62, 6, dt);
+        dampRot(p.elbowR, -0.46 + typeTapR, -0.14, -0.08, 9, dt);
       }
     }
 
-    // 2. Animate 4 Roaming Maintenance Technicians (sloyd-human.ply skinned skeletons!)
+    // 2. Animate 4 Roaming Maintenance Technicians (ground-synced natural walking & calm rack inspection!)
     const techOccupied = new Set<number>();
     for (let i = 0; i < roamingEngineers.length; i++) {
       techOccupied.add(roamingEngineers[i].targetNodeIdx);
@@ -1498,37 +1519,44 @@ export function buildServerCrewAndRobots(
 
         const tangentX = -Math.sin(eng.angle) * dir;
         const tangentZ = Math.cos(eng.angle) * dir;
-        eng.facingY = dampAngle(eng.facingY, Math.atan2(tangentX, tangentZ), 9, dt);
+        eng.facingY = dampAngle(eng.facingY, Math.atan2(tangentX, tangentZ), 6.5, dt);
         p.root.rotation.y = eng.facingY;
 
-        eng.walkCycle += dt * 6.4;
+        // Ground-synced stride cycle (zero foot skating!)
+        const linearDist = step * walkR;
+        eng.walkCycle += linearDist * 2.05;
         const stride = Math.sin(eng.walkCycle);
-        const liftL = Math.max(0, -Math.cos(eng.walkCycle));
-        const liftR = Math.max(0, Math.cos(eng.walkCycle));
+        const swingL = Math.max(0, -Math.cos(eng.walkCycle));
+        const swingR = Math.max(0, Math.cos(eng.walkCycle));
 
-        p.pelvis.position.y = p.pelvisBaseY + Math.abs(Math.cos(eng.walkCycle)) * 0.055;
-        p.torso.rotation.x = 0.05;
-        p.torso.rotation.y = -stride * 0.085;
-        p.head.rotation.set(0, stride * 0.06, 0);
+        p.pelvis.position.y = THREE.MathUtils.damp(
+          p.pelvis.position.y,
+          p.pelvisBaseY + Math.abs(Math.cos(eng.walkCycle)) * 0.026,
+          10,
+          dt
+        );
+        dampRot(p.torso, 0.035, -stride * 0.055, stride * 0.018, 8, dt);
+        dampRot(p.head, -0.02, stride * 0.04, 0, 7, dt);
 
-        p.hipL.rotation.x = stride * 0.44;
-        p.kneeL.rotation.x = liftL * 0.58;
-        p.hipR.rotation.x = -stride * 0.44;
-        p.kneeR.rotation.x = liftR * 0.58;
+        // Smooth natural bipedal walk cycle
+        dampRot(p.hipL, stride * 0.28, 0, 0, 12, dt);
+        dampRot(p.kneeL, swingL * 0.4, 0, 0, 12, dt);
+        dampRot(p.hipR, -stride * 0.28, 0, 0, 12, dt);
+        dampRot(p.kneeR, swingR * 0.4, 0, 0, 12, dt);
 
-        // Left arm holds tablet steadily; right arm swings naturally at side (z = ±0.74 brings A-pose arms down!)
-        p.shoulderL.rotation.set(-0.46, 0.14, 0.66);
-        p.elbowL.rotation.set(-0.44, 0.22, 0.1);
-        p.shoulderR.rotation.set(stride * 0.34, -0.04, -0.74);
-        p.elbowR.rotation.set(-0.18 - Math.max(0, -stride) * 0.18, 0, -0.05);
+        // Left arm carries diagnostic tablet naturally; right arm swings smoothly at side
+        dampRot(p.shoulderL, -0.34, 0.1, 0.6, 8, dt);
+        dampRot(p.elbowL, -0.36, 0.16, 0.06, 8, dt);
+        dampRot(p.shoulderR, stride * 0.24, -0.02, -0.64, 9, dt);
+        dampRot(p.elbowR, -0.14 - Math.max(0, -stride) * 0.14, 0, -0.03, 9, dt);
 
         if (p.scanBeamMat) {
-          p.scanBeamMat.opacity = THREE.MathUtils.damp(p.scanBeamMat.opacity, 0, 10, dt);
+          p.scanBeamMat.opacity = THREE.MathUtils.damp(p.scanBeamMat.opacity, 0, 8, dt);
         }
 
         if (Math.abs(diff) < 0.03) {
           eng.state = 'inspecting';
-          eng.stateTimer = 5.5 + (i % 3) * 1.8;
+          eng.stateTimer = 6.0 + (i % 3) * 1.8;
         }
       } else {
         const px = Math.cos(eng.angle) * walkR;
@@ -1536,37 +1564,50 @@ export function buildServerCrewAndRobots(
         p.root.position.set(px, 0, pz);
 
         const inwardFacing = Math.atan2(-Math.cos(eng.angle), -Math.sin(eng.angle));
-        eng.facingY = dampAngle(eng.facingY, inwardFacing, 7, dt);
+        eng.facingY = dampAngle(eng.facingY, inwardFacing, 5.5, dt);
         p.root.rotation.y = eng.facingY;
 
         const t = elapsed + i * 2.1;
-        const crouchAmt = Math.max(0, Math.sin(t * 0.55)) * 0.14;
+        const breath = Math.sin(t * 1.25);
+        const weightShift = Math.sin(t * 0.42);
+
+        // Calm, grounded standing inspection stance (NO unnatural squats!)
         p.pelvis.position.y = THREE.MathUtils.damp(
           p.pelvis.position.y,
-          p.pelvisBaseY - crouchAmt * 0.85,
-          8,
+          p.pelvisBaseY - 0.015 + breath * 0.008,
+          6,
           dt
         );
-        p.hipL.rotation.x = THREE.MathUtils.damp(p.hipL.rotation.x, -crouchAmt, 8, dt);
-        p.kneeL.rotation.x = THREE.MathUtils.damp(p.kneeL.rotation.x, crouchAmt * 1.9, 8, dt);
-        p.hipR.rotation.x = THREE.MathUtils.damp(p.hipR.rotation.x, -crouchAmt * 0.85, 8, dt);
-        p.kneeR.rotation.x = THREE.MathUtils.damp(p.kneeR.rotation.x, crouchAmt * 1.6, 8, dt);
+        dampRot(p.hipL, -0.04, 0.04, 0, 6, dt);
+        dampRot(p.kneeL, 0.06, 0, 0, 6, dt);
+        dampRot(p.hipR, 0.04, -0.04, 0, 6, dt);
+        dampRot(p.kneeR, 0.05, 0, 0, 6, dt);
 
-        p.torso.rotation.x = 0.08 + crouchAmt * 0.34;
-        p.torso.rotation.y = Math.sin(t * 0.8) * 0.07;
+        dampRot(p.torso, 0.045 + breath * 0.012, weightShift * 0.045, weightShift * 0.014, 5.5, dt);
 
-        p.head.rotation.y = Math.sin(t * 1.15) * 0.22;
-        p.head.rotation.x = -0.08 + Math.sin(t * 0.85) * 0.14;
-
-        p.shoulderL.rotation.set(-0.58, 0.18, 0.64);
-        p.elbowL.rotation.set(-0.56, 0.24, 0.12);
-
-        p.shoulderR.rotation.set(
-          -0.88 + Math.sin(t * 1.9) * 0.2,
-          -0.1 + Math.cos(t * 1.3) * 0.12,
-          -0.68
+        // Calmly alternates gaze between diagnostic tablet and server tower fans/telemetry
+        const checkTablet = Math.sin(t * 0.48) > 0.45;
+        dampRot(
+          p.head,
+          checkTablet ? 0.18 : -0.06 + Math.sin(t * 0.55) * 0.06,
+          checkTablet ? -0.22 : Math.sin(t * 0.65) * 0.16,
+          0,
+          4.5,
+          dt
         );
-        p.elbowR.rotation.set(-0.26 + Math.sin(t * 2.8) * 0.12, -0.1, -0.06);
+
+        // Steady left hand holding diagnostic tablet + calm controlled rack-scanner sweep with right hand
+        dampRot(p.shoulderL, -0.46, 0.14, 0.58, 6, dt);
+        dampRot(p.elbowL, -0.44, 0.2, 0.08, 6, dt);
+        dampRot(
+          p.shoulderR,
+          -0.64 + Math.sin(t * 0.72) * 0.08,
+          -0.08 + Math.cos(t * 0.55) * 0.07,
+          -0.6,
+          5.5,
+          dt
+        );
+        dampRot(p.elbowR, -0.24 + Math.sin(t * 0.9) * 0.04, -0.08, -0.04, 6, dt);
 
         if (p.scanBeamMat) {
           const targetNode = nodes[eng.targetNodeIdx];
@@ -1574,8 +1615,8 @@ export function buildServerCrewAndRobots(
           p.scanBeamMat.color.setHex(isWarn ? 0xf59e0b : 0x38bdf8);
           p.scanBeamMat.opacity = THREE.MathUtils.damp(
             p.scanBeamMat.opacity,
-            0.16 + Math.sin(t * 8) * 0.04,
-            8,
+            0.15 + Math.sin(t * 5.5) * 0.03,
+            7,
             dt
           );
         }
