@@ -245,6 +245,18 @@ export default function App() {
         setDockCollapsed((c) => !c);
       } else if (e.key === 'l' || e.key === 'L') {
         sceneRef.current?.toggleRoomLights(true);
+      } else if (e.key === 'r' || e.key === 'R') {
+        sceneRef.current?.resetView();
+        setSelectedId(null);
+        setHoveredId(null);
+        setFullscreenScreenId(null);
+        if (simRef.current) simRef.current.paused = false;
+        setControls((prev) => ({
+          ...prev,
+          paused: false,
+          autoOrbit: true,
+          cameraPreset: 'orbital',
+        }));
       } else if (e.code === 'Space') {
         e.preventDefault();
         setControls((prev) => {
@@ -313,15 +325,26 @@ export default function App() {
     sceneRef.current?.setHandControlActive(false);
   }, [clearHandUiHover]);
 
-  const handleZoomStep = useCallback((dir: 'in' | 'out') => {
-    sceneRef.current?.zoomByStep(dir);
-  }, []);
-
   const handleReconnect = useCallback(() => {
     simRef.current?.reconnectNow();
     if (simRef.current) {
       setSummary(simRef.current.getSummary());
     }
+  }, []);
+
+  const handleResetView = useCallback(() => {
+    sceneRef.current?.resetView();
+    setSelectedId(null);
+    setHoveredId(null);
+    setFullscreenScreenId(null);
+    if (simRef.current) simRef.current.paused = false;
+    setControls((prev) => ({
+      ...prev,
+      paused: false,
+      autoOrbit: true,
+      cameraPreset: 'orbital',
+    }));
+    soundRef.current?.playSelectWhoosh();
   }, []);
 
   const handleToggleRoomLights = useCallback(() => {
@@ -332,27 +355,11 @@ export default function App() {
     sceneRef.current?.focusSwitchboard();
   }, []);
 
-  const handleTogglePause = useCallback(() => {
-    setControls((prev) => {
-      const nextPaused = !prev.paused;
-      if (simRef.current) simRef.current.paused = nextPaused;
-      return { ...prev, paused: nextPaused };
-    });
-  }, []);
-
   const handleToggleAutoOrbit = useCallback(() => {
     setControls((prev) => {
       const next = !prev.autoOrbit;
       sceneRef.current?.setAutoOrbit(next);
       return { ...prev, autoOrbit: next };
-    });
-  }, []);
-
-  const handleToggleLabels = useCallback(() => {
-    setControls((prev) => {
-      const next = !prev.showLabels;
-      sceneRef.current?.setShowLabels(next);
-      return { ...prev, showLabels: next };
     });
   }, []);
 
@@ -460,7 +467,6 @@ export default function App() {
       <BottomControlDock
         controls={controls}
         nodes={nodes}
-        logs={logs}
         summary={summary}
         selectedId={selectedId}
         collapsed={dockCollapsed}
@@ -469,11 +475,9 @@ export default function App() {
         onToggleHandControl={handleToggleHandControl}
         onToggleRoomLights={handleToggleRoomLights}
         onFocusSwitchboard={handleFocusSwitchboard}
+        onResetView={handleResetView}
         onReconnect={handleReconnect}
-        onZoomStep={handleZoomStep}
-        onTogglePause={handleTogglePause}
         onToggleAutoOrbit={handleToggleAutoOrbit}
-        onToggleLabels={handleToggleLabels}
         onToggleSound={handleToggleSound}
         onToggleAudioChannel={handleToggleAudioChannel}
         onSelectCameraPreset={handleSelectCameraPreset}

@@ -956,27 +956,60 @@ export function buildBunkerArchitecture(
     ledBar.rotation.y = -lAngle;
     group.add(ledBar);
 
-    // Twin precision overhead steel cable-tray drop conduits directly aligned with each girder (16 outer drops!)
-    for (const dropR of [5.4, 7.1]) {
+    // Quad parallel overhead steel cable-tray drop conduits aligned cleanly inside each 1.15-wide cable tray (8 × 4 = 32 outer drops!)
+    const rx = Math.sin(a);
+    const rz = -Math.cos(a);
+    const tx = Math.cos(a);
+    const tz = Math.sin(a);
+    const dropRadii = [5.1, 6.0, 6.9, 7.8];
+    const dropLaterals = [-0.3, -0.1, 0.1, 0.3];
+    for (let k = 0; k < 4; k++) {
       const dropPos = new THREE.Vector3(
-        Math.sin(a) * dropR,
-        BUNKER_CEILING_Y - 1.12,
-        -Math.cos(a) * dropR
+        rx * dropRadii[k] + tx * dropLaterals[k],
+        BUNKER_CEILING_Y - 1.06,
+        rz * dropRadii[k] + tz * dropLaterals[k]
       );
       ceilingOuterAnchors.push(dropPos);
-
-      const dropCollar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.17, 0.48, 8),
-        charcoalSteelMat
-      );
-      dropCollar.position.set(dropPos.x, dropPos.y + 0.22, dropPos.z);
-      group.add(dropCollar);
     }
   }
 
-  // Central Ceiling Cable-Drop Hub (directly above AEGIS-00 Main Server)
+  // Batched InstancedMesh for all 32 outer girder cable-drop collars & steel flanges bolted flush to the cable trays
+  {
+    const dropCollarGeo = new THREE.CylinderGeometry(0.095, 0.125, 0.28, 8);
+    const dropFlangeGeo = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 8);
+    const dropCollarInst = new THREE.InstancedMesh(
+      dropCollarGeo,
+      charcoalSteelMat,
+      ceilingOuterAnchors.length
+    );
+    const dropFlangeInst = new THREE.InstancedMesh(
+      dropFlangeGeo,
+      brushedAlumMat,
+      ceilingOuterAnchors.length
+    );
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < ceilingOuterAnchors.length; i++) {
+      const p = ceilingOuterAnchors[i];
+      dummy.position.set(p.x, p.y + 0.14, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      dropCollarInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, p.y + 0.02, p.z);
+      dummy.updateMatrix();
+      dropFlangeInst.setMatrixAt(i, dummy.matrix);
+    }
+    dropCollarInst.instanceMatrix.needsUpdate = true;
+    dropFlangeInst.instanceMatrix.needsUpdate = true;
+    dropCollarInst.computeBoundingSphere();
+    dropFlangeInst.computeBoundingSphere();
+    group.add(dropCollarInst, dropFlangeInst);
+  }
+
+  // Central Ceiling Cable-Drop Hub (directly above Main Server — widened so all 64 hub glands sit 100% flush!)
   const hubOuterRing = new THREE.Mesh(
-    new THREE.TorusGeometry(3.55, 0.36, 12, 32),
+    new THREE.TorusGeometry(3.85, 0.36, 12, 32),
     galvanizedSteelMat
   );
   hubOuterRing.rotation.x = Math.PI / 2;
@@ -984,50 +1017,70 @@ export function buildBunkerArchitecture(
   group.add(hubOuterRing);
 
   const hubCoreDrum = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.85, 2.42, 1.15, 16),
+    new THREE.CylinderGeometry(3.18, 2.94, 1.18, 24),
     charcoalSteelMat
   );
-  hubCoreDrum.position.y = BUNKER_CEILING_Y - 0.58;
+  hubCoreDrum.position.y = BUNKER_CEILING_Y - 0.59;
   group.add(hubCoreDrum);
 
   const hubHazardCollar = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.52, 2.52, 0.18, 16, 1, true),
+    new THREE.CylinderGeometry(2.97, 2.97, 0.18, 24, 1, true),
     hazardMat
   );
-  hubHazardCollar.position.y = BUNKER_CEILING_Y - 1.04;
+  hubHazardCollar.position.y = BUNKER_CEILING_Y - 1.06;
   group.add(hubHazardCollar);
 
-  // 32 Managed Precision Quad-Trunk Ceiling Cable-Gland Anchors (8 aligned quad-trunk bays around hub!)
+  // 64 Managed Precision Octa-Trunk Ceiling Cable-Gland Anchors (8 bays × 2×4 matrices — exact 1:1 alignment with Main Server crown!)
+  const hubLatOffsets = [-0.36, -0.12, 0.12, 0.36];
   for (let bay = 0; bay < 8; bay++) {
     const baseA = (bay / 8) * Math.PI * 2 + Math.PI / 8;
+    const rx = Math.sin(baseA);
+    const rz = -Math.cos(baseA);
+    const tx = Math.cos(baseA);
+    const tz = Math.sin(baseA);
+
     const collarBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.36, 0.54),
+      new THREE.BoxGeometry(1.02, 0.28, 0.62),
       charcoalSteelMat
     );
     collarBox.position.set(
-      Math.cos(baseA) * 2.48,
-      BUNKER_CEILING_Y - 1.1,
-      Math.sin(baseA) * 2.48
+      rx * 2.42,
+      BUNKER_CEILING_Y - 1.18,
+      rz * 2.42
     );
-    collarBox.rotation.y = -baseA + Math.PI / 2;
+    collarBox.rotation.y = -baseA;
     group.add(collarBox);
 
-    for (const radOff of [2.32, 2.64]) {
-      for (const angOff of [-0.075, 0.075]) {
-        const a = baseA + angOff;
-        const ax = Math.cos(a) * radOff;
-        const az = Math.sin(a) * radOff;
-        const ay = BUNKER_CEILING_Y - 1.28;
+    for (const radOff of [2.26, 2.58]) {
+      for (const latOff of hubLatOffsets) {
+        const ax = rx * radOff + tx * latOff;
+        const az = rz * radOff + tz * latOff;
+        const ay = BUNKER_CEILING_Y - 1.34;
         ceilingHubAnchors.push(new THREE.Vector3(ax, ay, az));
-
-        const ferrule = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.085, 0.105, 0.24, 8),
-          brushedAlumMat
-        );
-        ferrule.position.set(ax, ay + 0.09, az);
-        group.add(ferrule);
       }
     }
+  }
+
+  // Batched InstancedMesh for all 64 ceiling hub compression ferrules (1 draw call!)
+  {
+    const ferruleGeo = new THREE.CylinderGeometry(0.068, 0.09, 0.22, 8);
+    const ferruleInst = new THREE.InstancedMesh(
+      ferruleGeo,
+      brushedAlumMat,
+      ceilingHubAnchors.length
+    );
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < ceilingHubAnchors.length; i++) {
+      const p = ceilingHubAnchors[i];
+      dummy.position.set(p.x, p.y + 0.08, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      ferruleInst.setMatrixAt(i, dummy.matrix);
+    }
+    ferruleInst.instanceMatrix.needsUpdate = true;
+    ferruleInst.computeBoundingSphere();
+    group.add(ferruleInst);
   }
 
   // 4 Symmetrical Recessed Ceiling HVAC Exhaust Duct Fans (cleanly integrated into roof structure!)

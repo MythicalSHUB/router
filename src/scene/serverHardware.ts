@@ -830,80 +830,171 @@ export function buildMainServerMonolith(
     speedScale: 0.55,
   });
 
-  // Protective tubular steel roll-cage grab handles around the crown turbine plenum
+  // Protective tubular steel roll-cage grab handles tucked cleanly onto the crown turbine plenum (clear of all cables!)
   for (let h = 0; h < 4; h++) {
     const ha = (h / 4) * Math.PI * 2;
     const hGroup = new THREE.Group();
     hGroup.rotation.y = ha;
     const railCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.75, baseY + 6.56, 2.18),
-      new THREE.Vector3(-0.68, baseY + 7.22, 2.16),
-      new THREE.Vector3(0.68, baseY + 7.22, 2.16),
-      new THREE.Vector3(0.75, baseY + 6.56, 2.18),
+      new THREE.Vector3(-0.62, baseY + 6.62, 1.98),
+      new THREE.Vector3(-0.56, baseY + 7.26, 1.94),
+      new THREE.Vector3(0.56, baseY + 7.26, 1.94),
+      new THREE.Vector3(0.62, baseY + 6.62, 1.98),
     ]);
     const railMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(railCurve, 12, 0.042, 8, false),
+      new THREE.TubeGeometry(railCurve, 12, 0.038, 8, false),
       brushedAlumMat
     );
     hGroup.add(railMesh);
     group.add(hGroup);
   }
 
-  // 6. ORGANIZED, ALIGNED PHYSICAL CABLE PATCH MANIFOLDS (Dynamic for real Swarm instance counts!)
-  // A) 32 Roof Hub Quad-Gland Sockets directly underneath the 32 ceiling hub drop collars!
+  // Heavy circular armored Cable-Termination Collar Ring bolted around the crown deck (solid mounting surface for all 96 top cables!)
+  const cableCollarRing = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.92, 2.76, 0.34, 32),
+    chassisCharcoalMat
+  );
+  cableCollarRing.position.y = baseY + 6.42;
+  cableCollarRing.castShadow = true;
+  cableCollarRing.receiveShadow = true;
+  group.add(cableCollarRing);
+
+  const cableCollarRim = new THREE.Mesh(
+    new THREE.TorusGeometry(2.91, 0.055, 8, 48),
+    brushedAlumMat
+  );
+  cableCollarRim.rotation.x = Math.PI / 2;
+  cableCollarRim.position.y = baseY + 6.59;
+  group.add(cableCollarRim);
+
+  // 8 diagonal heavy steel gusset struts supporting the circular termination ring
+  for (let s = 0; s < 8; s++) {
+    const sa = (s / 8) * Math.PI * 2 + Math.PI / 8;
+    const strut = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.72, 0.24),
+      panelSlateMat
+    );
+    strut.position.set(
+      Math.sin(sa) * 2.52,
+      baseY + 5.96,
+      -Math.cos(sa) * 2.52
+    );
+    strut.rotation.y = -sa;
+    strut.rotation.x = -0.34;
+    group.add(strut);
+  }
+
+  // 6. ORGANIZED, ALIGNED PHYSICAL CABLE PATCH MANIFOLDS (1:1 coordinate match with Ceiling Hub & Girder Trays!)
+  // A) 64 Roof Hub Octa-Gland Sockets directly underneath the 64 ceiling hub drop collars!
   const crownRoofSockets: THREE.Vector3[] = [];
+  const hubLatOffsets = [-0.36, -0.12, 0.12, 0.36];
   for (let bay = 0; bay < 8; bay++) {
     const baseA = (bay / 8) * Math.PI * 2 + Math.PI / 8;
+    const rx = Math.sin(baseA);
+    const rz = -Math.cos(baseA);
+    const tx = Math.cos(baseA);
+    const tz = Math.sin(baseA);
+
     const junctionBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.28, 0.48),
+      new THREE.BoxGeometry(1.0, 0.22, 0.56),
       panelSlateMat
     );
     junctionBox.position.set(
-      Math.cos(baseA) * 2.32,
-      baseY + 6.62,
-      Math.sin(baseA) * 2.32
+      rx * 2.4,
+      baseY + 6.66,
+      rz * 2.4
     );
-    junctionBox.rotation.y = -baseA + Math.PI / 2;
+    junctionBox.rotation.y = -baseA;
     group.add(junctionBox);
 
-    for (const radOff of [2.18, 2.46]) {
-      for (const pairOff of [-0.075, 0.075]) {
-        const a = baseA + pairOff;
+    for (const radOff of [2.26, 2.54]) {
+      for (const latOff of hubLatOffsets) {
         const pt = new THREE.Vector3(
-          Math.cos(a) * radOff,
+          rx * radOff + tx * latOff,
           baseY + 6.82,
-          Math.sin(a) * radOff
+          rz * radOff + tz * latOff
         );
         crownRoofSockets.push(pt);
-
-        const gland = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.072, 0.092, 0.2, 8),
-          brushedAlumMat
-        );
-        gland.position.copy(pt);
-        group.add(gland);
       }
     }
   }
 
-  // B) 16 Outer Girder Power-Bus Sockets aligned cleanly with the 16 ceiling girder drops!
-  const crownOuterSockets: THREE.Vector3[] = [];
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-    for (const yOff of [6.36, 6.08]) {
-      const px = Math.sin(a) * 2.58;
-      const pz = -Math.cos(a) * 2.58;
-      const pt = new THREE.Vector3(px, baseY + yOff, pz);
-      crownOuterSockets.push(pt);
-
-      const powerBox = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.22, 0.28),
-        chassisCharcoalMat
+  // InstancedMesh for all 64 Main Server crown compression glands (1 draw call!)
+  {
+    const glandGeo = new THREE.CylinderGeometry(0.064, 0.084, 0.22, 8);
+    const glandInst = new THREE.InstancedMesh(
+      glandGeo,
+      brushedAlumMat,
+      crownRoofSockets.length
+    );
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < crownRoofSockets.length; i++) {
+      dummy.position.set(
+        crownRoofSockets[i].x,
+        crownRoofSockets[i].y - 0.04,
+        crownRoofSockets[i].z
       );
-      powerBox.position.copy(pt);
-      powerBox.rotation.y = -a;
-      group.add(powerBox);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      glandInst.setMatrixAt(i, dummy.matrix);
     }
+    glandInst.instanceMatrix.needsUpdate = true;
+    glandInst.computeBoundingSphere();
+    group.add(glandInst);
+  }
+
+  // B) 32 Outer Girder Backbone-Bus Side-Intake Manifolds (8 girders × 4 parallel side-by-side ports — ZERO crossing!)
+  const crownOuterSockets: THREE.Vector3[] = [];
+  const outerSocketAngles: number[] = [];
+  const dropLaterals = [-0.3, -0.1, 0.1, 0.3];
+  for (let i = 0; i < 8; i++) {
+    const baseA = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const rx = Math.sin(baseA);
+    const rz = -Math.cos(baseA);
+    const tx = Math.cos(baseA);
+    const tz = Math.sin(baseA);
+
+    // Unified 4-port sloped steel side-intake manifold housing bolted flush to the outer edge of the crown ring
+    const sideManifold = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.32, 0.34),
+      panelSlateMat
+    );
+    sideManifold.position.set(rx * 2.86, baseY + 6.38, rz * 2.86);
+    sideManifold.rotation.y = -baseA;
+    group.add(sideManifold);
+
+    for (let k = 0; k < 4; k++) {
+      const latOff = dropLaterals[k];
+      const px = rx * 2.94 + tx * latOff;
+      const pz = rz * 2.94 + tz * latOff;
+      const py = baseY + 6.52 - k * 0.025; // Clean slight tiering matching dropRadii [5.1..7.8]
+      crownOuterSockets.push(new THREE.Vector3(px, py, pz));
+      outerSocketAngles.push(-baseA);
+    }
+  }
+
+  // InstancedMesh for all 32 angled outer intake compression collars (1 draw call!)
+  {
+    const powerCollarGeo = new THREE.CylinderGeometry(0.06, 0.078, 0.18, 8);
+    const powerCollarInst = new THREE.InstancedMesh(
+      powerCollarGeo,
+      brushedAlumMat,
+      crownOuterSockets.length
+    );
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < crownOuterSockets.length; i++) {
+      const p = crownOuterSockets[i];
+      dummy.position.set(p.x, p.y - 0.02, p.z);
+      dummy.rotation.set(0, outerSocketAngles[i], 0);
+      dummy.rotateX(-0.45); // Angled upward & outward toward the incoming overhead girder cable!
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      powerCollarInst.setMatrixAt(i, dummy.matrix);
+    }
+    powerCollarInst.instanceMatrix.needsUpdate = true;
+    powerCollarInst.computeBoundingSphere();
+    group.add(powerCollarInst);
   }
 
   // C) Dynamic Dedicated Armored Node Patch Manifolds (rebuilds automatically for exact live Swarm instance count!)

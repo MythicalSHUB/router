@@ -496,6 +496,14 @@ export class RouterSceneController {
     }
   }
 
+  public resetView() {
+    this.selectedId = null;
+    this.externalHoverId = null;
+    this.autoOrbit = true;
+    this.controls.enableDamping = true;
+    this.setCameraPreset('orbital');
+  }
+
   public setExternalHoverEntity(id: string | null) {
     this.externalHoverId = id;
   }
