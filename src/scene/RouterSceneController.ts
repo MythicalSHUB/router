@@ -28,6 +28,14 @@ import {
   buildMainServerMonolith,
   buildServerNodeRack,
 } from './serverHardware';
+import {
+  NocDisplaysAndDesksRig,
+  buildNocDisplaysAndDesks,
+} from './nocDisplaysAndDesks';
+import {
+  ServerCrewAndRobotsRig,
+  buildServerCrewAndRobots,
+} from './serverPersonnelAndRobots';
 
 export interface SceneCallbacks {
   onSelectEntity: (id: string | null) => void;
@@ -96,6 +104,8 @@ export class RouterSceneController {
   private mainServer: MainServerRig;
   private nodeRacks: ServerNodeRackRig[] = [];
   private cablePhysics: CablePhysicsSystem;
+  private nocDisplaysRig: NocDisplaysAndDesksRig;
+  private crewAndRobotsRig: ServerCrewAndRobotsRig;
 
   // Glossy Natural 4500K Overhead Data-Hall Lighting Rig + Specular Bay Lights (clean dark mode when OFF!)
   private hemiLight: THREE.HemisphereLight;
@@ -310,6 +320,23 @@ export class RouterSceneController {
       return rack;
     });
 
+    // 7b. Build NOC Big Display Screens, Ergonomic Desktop Workstations, Engineers & Maintenance Robots
+    this.nocDisplaysRig = buildNocDisplaysAndDesks(
+      maxAniso,
+      this.textures.contactShadow,
+      this.isSoftwareGl
+    );
+    this.scene.add(this.nocDisplaysRig.group);
+
+    this.crewAndRobotsRig = buildServerCrewAndRobots(
+      this.nocDisplaysRig.seatAnchors,
+      nodeAngles,
+      initialRingR,
+      this.textures.contactShadow,
+      this.isSoftwareGl
+    );
+    this.scene.add(this.crewAndRobotsRig.group);
+
     this.refreshPickables();
 
     // 8. Build Heavy Dual-Layer Fiber-Optic Physics Cables
@@ -384,6 +411,7 @@ export class RouterSceneController {
     this.screenPickables = [
       ...this.mainServer.screenMeshes,
       ...this.nodeRacks.flatMap((r) => r.screenMeshes),
+      ...this.nocDisplaysRig.screenPickables,
     ];
   }
 
@@ -431,6 +459,7 @@ export class RouterSceneController {
       return rack;
     });
 
+    this.crewAndRobotsRig.syncRingTopology(nodeAngles, ringRadius);
     this.refreshPickables();
 
     // 4. Rebuild full dual-layer fiber-optic cable harness matching the exact real sockets!
@@ -1065,6 +1094,23 @@ export class RouterSceneController {
       );
     }
 
+    // 5b. Animate Engineers (Men & Women) + Autonomous Maintenance Robots + Staggered Big Wall & Desktop Screens
+    this.crewAndRobotsRig.update(
+      dt,
+      this.elapsed,
+      this.sim.nodes,
+      summary.coreLoad,
+      summary.spikeActive
+    );
+    this.nocDisplaysRig.update(
+      dt,
+      this.elapsed,
+      summary,
+      this.sim.nodes,
+      this.sim.logs,
+      this.crewAndRobotsRig.getRobotStatuses()
+    );
+
     // Update live 3D LCD monitors (~4 Hz) with real Swarm Router telemetry & routed events
     if (now - this.lastScreenUpdate > 240) {
       this.lastScreenUpdate = now;
@@ -1279,6 +1325,8 @@ export class RouterSceneController {
     this.mainServer.dispose();
     this.nodeRacks.forEach((r) => r.dispose());
     this.cablePhysics.dispose();
+    this.nocDisplaysRig.dispose();
+    this.crewAndRobotsRig.dispose();
     this.textures.dispose();
     this.targetBeamLine.geometry.dispose();
     this.targetBeamMat.dispose();

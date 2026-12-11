@@ -3,6 +3,11 @@ import { BottomControlDock } from './components/BottomControlDock';
 import { FullscreenScreenModal } from './components/FullscreenScreenModal';
 import { HandControlOverlay } from './components/HandControlOverlay';
 import { NodeLabelsOverlay } from './components/NodeLabelsOverlay';
+import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
+import { Button } from './components/ui/button';
+import { Card } from './components/ui/card';
+import { AlertFill, RefreshFill } from './components/ui/filled-icons';
+import { TooltipProvider } from './components/ui/tooltip';
 import { HandGestureController } from './engine/HandGestureController';
 import { RouterSimulation } from './engine/RouterSimulation';
 import { SoundEngine } from './engine/SoundEngine';
@@ -158,7 +163,9 @@ export default function App() {
             if (!(node instanceof HTMLElement)) continue;
             const uiRoot = node.closest('[data-hand-ui="true"]');
             if (!uiRoot) continue;
-            const interactive = node.closest('button:not(:disabled)');
+            const interactive = node.closest(
+              'button:not(:disabled), [role="switch"]:not([aria-disabled="true"]), [role="tab"]:not([aria-disabled="true"])'
+            );
             if (interactive instanceof HTMLElement && uiRoot.contains(interactive)) {
               hitControl = interactive;
               break;
@@ -420,73 +427,89 @@ export default function App() {
           : null;
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-slate-950">
-      <div
-        ref={canvasMountRef}
-        className="absolute inset-0 w-full h-full"
-        aria-label="3D Realistic Swarm Router Server Room with Fiber-Optic Cables, Cooling Pipes, and Switchboard"
-      />
-
-      {webglError && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/95 p-6">
-          <div className="max-w-md rounded-xl border border-slate-800 bg-slate-950 p-6 text-center">
-            <h1 className="font-display text-lg font-semibold text-white mb-2">
-              3D Graphics Context Unavailable
-            </h1>
-            <p className="text-sm text-slate-400">
-              WebGL rendering is paused or unsupported in this browser session. Reload the page or enable hardware acceleration to restore the 3D viewport.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {controls.showLabels && !webglError && (
-        <NodeLabelsOverlay
-          labels={labels}
-          selectedId={selectedId}
-          hoveredId={hoveredId ?? handSnappedId}
-          onSelect={handleFocusEntity}
-          onHover={handleLabelHover}
+    <TooltipProvider>
+      <main className="relative h-screen w-screen overflow-hidden bg-background">
+        <div
+          ref={canvasMountRef}
+          className="absolute inset-0 h-full w-full"
+          aria-label="3D Realistic Swarm Router Server Room with Fiber-Optic Cables, Cooling Pipes, and Switchboard"
         />
-      )}
 
-      <HandControlOverlay
-        status={handStatus}
-        errorMessage={handError}
-        frame={handFrame}
-        snappedTargetId={handSnappedId}
-        snappedTargetLabel={snappedTargetLabel}
-        hoveredUiLabel={hoveredUiLabel}
-        hoveredUiIsSlider={hoveredUiIsSlider}
-        handClickFlash={handClickFlash}
-        reticleX={reticlePos.x}
-        reticleY={reticlePos.y}
-        onStop={handleStopHandControl}
-      />
+        {webglError && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/90 p-6 backdrop-blur-md">
+            <Card className="w-full max-w-md gap-4 border-border/90 bg-popover/85 p-5">
+              <Alert variant="warning">
+                <AlertFill />
+                <div className="flex flex-col gap-1">
+                  <AlertTitle className="font-heading text-base font-semibold">
+                    3D Graphics Context Unavailable
+                  </AlertTitle>
+                  <AlertDescription className="text-muted-foreground">
+                    WebGL rendering is paused or unsupported in this browser session. Reload the
+                    page or enable hardware acceleration to restore the 3D viewport.
+                  </AlertDescription>
+                </div>
+              </Alert>
+              <div className="flex justify-end">
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => window.location.reload()}
+                >
+                  <RefreshFill className="size-3.5" />
+                  <span>Reload Viewport</span>
+                </Button>
+              </div>
+            </Card>
+          </div>
+        )}
 
-      <BottomControlDock
-        controls={controls}
-        nodes={nodes}
-        summary={summary}
-        selectedId={selectedId}
-        collapsed={dockCollapsed}
-        handStatus={handStatus}
-        onToggleCollapse={() => setDockCollapsed((c) => !c)}
-        onToggleHandControl={handleToggleHandControl}
-        onToggleRoomLights={handleToggleRoomLights}
-        onFocusSwitchboard={handleFocusSwitchboard}
-        onResetView={handleResetView}
-        onReconnect={handleReconnect}
-        onToggleAutoOrbit={handleToggleAutoOrbit}
-        onToggleSound={handleToggleSound}
-        onToggleAudioChannel={handleToggleAudioChannel}
-        onSelectCameraPreset={handleSelectCameraPreset}
-        onSelectEntity={handleSelectEntity}
-        onFocusEntity={handleFocusEntity}
-        onOpenScreen={setFullscreenScreenId}
-      />
+        {controls.showLabels && !webglError && (
+          <NodeLabelsOverlay
+            labels={labels}
+            selectedId={selectedId}
+            hoveredId={hoveredId ?? handSnappedId}
+            onSelect={handleFocusEntity}
+            onHover={handleLabelHover}
+          />
+        )}
 
-      {fullscreenScreenId && (
+        <HandControlOverlay
+          status={handStatus}
+          errorMessage={handError}
+          frame={handFrame}
+          snappedTargetId={handSnappedId}
+          snappedTargetLabel={snappedTargetLabel}
+          hoveredUiLabel={hoveredUiLabel}
+          hoveredUiIsSlider={hoveredUiIsSlider}
+          handClickFlash={handClickFlash}
+          reticleX={reticlePos.x}
+          reticleY={reticlePos.y}
+          onStop={handleStopHandControl}
+        />
+
+        <BottomControlDock
+          controls={controls}
+          nodes={nodes}
+          summary={summary}
+          selectedId={selectedId}
+          collapsed={dockCollapsed}
+          handStatus={handStatus}
+          onToggleCollapse={() => setDockCollapsed((c) => !c)}
+          onToggleHandControl={handleToggleHandControl}
+          onToggleRoomLights={handleToggleRoomLights}
+          onFocusSwitchboard={handleFocusSwitchboard}
+          onResetView={handleResetView}
+          onReconnect={handleReconnect}
+          onToggleAutoOrbit={handleToggleAutoOrbit}
+          onToggleSound={handleToggleSound}
+          onToggleAudioChannel={handleToggleAudioChannel}
+          onSelectCameraPreset={handleSelectCameraPreset}
+          onSelectEntity={handleSelectEntity}
+          onFocusEntity={handleFocusEntity}
+          onOpenScreen={setFullscreenScreenId}
+        />
+
         <FullscreenScreenModal
           screenId={fullscreenScreenId}
           summary={summary}
@@ -497,7 +520,7 @@ export default function App() {
           onReconnect={handleReconnect}
           onClose={() => setFullscreenScreenId(null)}
         />
-      )}
-    </main>
+      </main>
+    </TooltipProvider>
   );
 }
