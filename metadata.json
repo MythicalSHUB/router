@@ -1,0 +1,6 @@
+{
+  "name": "Aether Mesh",
+  "description": "Futuristic 3D router and server node swarm visualizer displaying live internet request routing across seven distributed compute nodes.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
