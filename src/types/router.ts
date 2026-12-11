@@ -149,6 +149,7 @@ export interface SimControlState {
   showLabels: boolean;
   soundEnabled: boolean;
   roomLightsOn: boolean;
+  fanRgbOn: boolean;
   audioChannels: AudioChannelConfig;
   cameraPreset: CameraPreset;
 }

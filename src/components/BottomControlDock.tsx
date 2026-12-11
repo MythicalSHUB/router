@@ -55,6 +55,7 @@ interface BottomControlDockProps {
   onToggleCollapse: () => void;
   onToggleHandControl: () => void;
   onToggleRoomLights: () => void;
+  onToggleFanRgb: () => void;
   onFocusSwitchboard: () => void;
   onResetView: () => void;
   onReconnect: () => void;
@@ -122,6 +123,7 @@ export function BottomControlDock({
   onToggleCollapse,
   onToggleHandControl,
   onToggleRoomLights,
+  onToggleFanRgb,
   onFocusSwitchboard,
   onResetView,
   onReconnect,
@@ -284,6 +286,38 @@ export function BottomControlDock({
 
             {/* Solid Filled Quick Action Toolbar */}
             <div className="flex shrink-0 items-center gap-1.5">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={onToggleFanRgb}
+                      aria-label="Toggle Fan RGB lighting"
+                      aria-pressed={controls.fanRgbOn}
+                      className={cn(
+                        controls.fanRgbOn &&
+                          'bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-amber-300 font-semibold text-slate-950 shadow-sm hover:brightness-110'
+                      )}
+                    />
+                  }
+                >
+                  <FanFill
+                    className={cn(
+                      'size-3',
+                      controls.fanRgbOn && 'animate-[spin_3s_linear_infinite]'
+                    )}
+                  />
+                  <span>{controls.fanRgbOn ? 'Fan RGB On' : 'Fan RGB Off'}</span>
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  <span>
+                    {controls.fanRgbOn ? 'Turn off fan RGB lights' : 'Turn on fan RGB lights'}
+                  </span>
+                  <Kbd>G</Kbd>
+                </TooltipPopup>
+              </Tooltip>
+
               <Tooltip>
                 <TooltipTrigger
                   render={

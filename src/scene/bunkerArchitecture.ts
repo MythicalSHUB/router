@@ -38,11 +38,13 @@ export interface BunkerEnvironmentRig {
     elapsed: number,
     spikeIntensity: number,
     avgLoad: number,
-    lightsOn: boolean
+    lightsOn: boolean,
+    fanRgbOn: boolean
   ) => void;
 }
 
 const _rgbColor = new THREE.Color();
+const _rgbOffColor = new THREE.Color(0x222832);
 
 /**
  * Computes crisp RGB load-reactive color (Emerald -> Sky/Indigo -> Amber -> Crimson)
@@ -92,15 +94,16 @@ function createRecessedCeilingVentFan(
   flange.position.y = -0.36;
   housing.add(flange);
 
-  // RGB Load-Reactive Shroud Halo Ring
+  // Vivid RGB Shroud Halo Ring + Spinning Hub LED Ring (toggleable ON/OFF)
   const rgbRingMat = new THREE.MeshStandardMaterial({
     color: 0x10b981,
     emissive: 0x10b981,
-    emissiveIntensity: 1.4,
-    roughness: 0.25,
+    emissiveIntensity: 1.75,
+    roughness: 0.2,
+    metalness: 0.14,
   });
   const rgbRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.82, 0.04, 8, 32),
+    new THREE.TorusGeometry(1.82, 0.068, 8, 32),
     rgbRingMat
   );
   rgbRing.rotation.x = Math.PI / 2;
@@ -135,6 +138,14 @@ function createRecessedCeilingVentFan(
     brushedSteelMat
   );
   rotor.add(hub);
+
+  const hubRgbRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.36, 0.042, 6, 20),
+    rgbRingMat
+  );
+  hubRgbRing.rotation.x = Math.PI / 2;
+  hubRgbRing.position.y = -0.18;
+  rotor.add(hubRgbRing);
 
   for (let b = 0; b < 7; b++) {
     const ba = (b / 7) * Math.PI * 2;
@@ -512,6 +523,113 @@ export function buildBunkerArchitecture(
     }
   }
 
+  // ============================================================================
+  // KOUZU INDUSTRIES BACKLIT ARCHITECTURAL WALL BRANDING (Shared Materials & Builder)
+  // ============================================================================
+  const kouzuFaceMat = new THREE.MeshStandardMaterial({
+    map: textures.kouzuBrandAlbedo,
+    emissive: 0xffffff,
+    emissiveMap: textures.kouzuBrandEmissive,
+    emissiveIntensity: 1.55,
+    roughness: 0.28,
+    metalness: 0.52,
+  });
+
+  const kouzuLedBarMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 2.1,
+    roughness: 0.16,
+    metalness: 0.1,
+  });
+
+  const kouzuWallHaloMat = new THREE.MeshBasicMaterial({
+    map: textures.wallGlowHalo,
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const buildKouzuCenterWallSign = (width: number, height: number): THREE.Group => {
+    const signGroup = new THREE.Group();
+
+    // Soft architectural backlit wall-wash halo projected onto the concrete wall behind the sign
+    const haloPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(width * 1.48, height * 1.95),
+      kouzuWallHaloMat
+    );
+    haloPlane.position.z = 0.04;
+    signGroup.add(haloPlane);
+
+    // Sculpted beveled rounded architectural dark titanium fascia chassis (zero sharp blocky box!)
+    const hw = width * 0.5;
+    const hh = height * 0.5;
+    const r = 0.22;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw + r, -hh);
+    shape.lineTo(hw - r, -hh);
+    shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+    shape.lineTo(hw, hh - r);
+    shape.quadraticCurveTo(hw, hh, hw - r, hh);
+    shape.lineTo(-hw + r, hh);
+    shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+    shape.lineTo(-hw, -hh + r);
+    shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+
+    const chassisGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.24,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 3,
+      curveSegments: 8,
+    });
+    chassisGeo.translate(0, 0, -0.12);
+    const chassis = new THREE.Mesh(chassisGeo, charcoalSteelMat);
+    chassis.position.z = 0.44;
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    signGroup.add(chassis);
+
+    // Brushed aluminum architectural standoff cylinders anchoring floating sign to concrete wall
+    const standoffGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.44, 12);
+    standoffGeo.rotateX(Math.PI / 2);
+    for (const sx of [-width * 0.36, width * 0.36]) {
+      for (const sy of [-height * 0.32, height * 0.32]) {
+        const post = new THREE.Mesh(standoffGeo, brushedAlumMat);
+        post.position.set(sx, sy, 0.2);
+        signGroup.add(post);
+      }
+    }
+
+    // Recessed glowing perimeter diffuser halo bar (top & bottom light rails + sculpted metallic endcaps)
+    const railGeo = new THREE.CapsuleGeometry(0.046, width - 0.56, 5, 10);
+    railGeo.rotateZ(Math.PI / 2);
+    const trimGeo = new THREE.CylinderGeometry(0.075, 0.075, height + 0.04, 10);
+    for (const ry of [hh + 0.11, -hh - 0.11]) {
+      const ledRail = new THREE.Mesh(railGeo, kouzuLedBarMat);
+      ledRail.position.set(0, ry, 0.48);
+      signGroup.add(ledRail);
+    }
+    for (const rx of [-hw - 0.1, hw + 0.1]) {
+      const sideCap = new THREE.Mesh(trimGeo, brushedAlumMat);
+      sideCap.position.set(rx, 0, 0.45);
+      signGroup.add(sideCap);
+    }
+
+    // Illuminated KOUZU INDUSTRIES high-DPI fascia faceplate
+    const faceMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(width - 0.18, height - 0.16),
+      kouzuFaceMat
+    );
+    faceMesh.position.z = 0.635;
+    signGroup.add(faceMesh);
+
+    return signGroup;
+  };
+
   for (let i = 0; i < sides; i++) {
     const faceAngle = (i / sides) * Math.PI * 2;
     const wallGroup = new THREE.Group();
@@ -601,11 +719,11 @@ export function buildBunkerArchitecture(
       exitStrip.position.set(0, 7.05, -apothem + 0.94);
       wallGroup.add(exitStrip);
     } else if (i % 2 === 1) {
-      // Visible Vertical Industrial Chiller Manifold Standpipes with Pressure Valves!
+      // Visible Vertical Industrial Chiller Manifold Standpipes framing the center KOUZU wall branding!
       for (const [px, pMat] of [
-        [-2.8, coldPipeBlueMat],
-        [-2.05, hotPipeRedMat],
-        [2.6, insulatedPipeMat],
+        [-7.05, coldPipeBlueMat],
+        [-6.3, hotPipeRedMat],
+        [-5.55, insulatedPipeMat],
       ] as Array<[number, THREE.Material]>) {
         const pipe = new THREE.Mesh(
           new THREE.CylinderGeometry(0.22, 0.22, BUNKER_CEILING_Y, 12),
@@ -624,7 +742,7 @@ export function buildBunkerArchitecture(
           collar.position.set(px, cy, -apothem + 0.55);
           wallGroup.add(collar);
         }
-        if (px < 0) {
+        if (px < -6.0) {
           const wheel = new THREE.Mesh(
             new THREE.TorusGeometry(0.26, 0.04, 8, 14),
             valveWheelMat
@@ -655,12 +773,17 @@ export function buildBunkerArchitecture(
         }
       }
 
+      // Hero Illuminated KOUZU INDUSTRIES Architectural Branding dead-center on the wall (y = 5.45)!
+      const heroKouzuSign = buildKouzuCenterWallSign(9.4, 2.95);
+      heroKouzuSign.position.set(0, 5.45, -apothem + 0.04);
+      wallGroup.add(heroKouzuSign);
+
       // Heavy wall-standing UPS / Power Distribution Cabinet (PDU) with status LEDs & steel conduit riser!
       const pduCab = new THREE.Mesh(
         new THREE.BoxGeometry(2.15, 3.9, 1.05),
         charcoalSteelMat
       );
-      pduCab.position.set(5.4, 1.95, -apothem + 1.15);
+      pduCab.position.set(6.7, 1.95, -apothem + 1.15);
       pduCab.castShadow = true;
       pduCab.receiveShadow = true;
       wallGroup.add(pduCab);
@@ -669,7 +792,7 @@ export function buildBunkerArchitecture(
         new THREE.BoxGeometry(2.22, 0.12, 1.12),
         brushedAlumMat
       );
-      pduTrim.position.set(5.4, 3.92, -apothem + 1.15);
+      pduTrim.position.set(6.7, 3.92, -apothem + 1.15);
       wallGroup.add(pduTrim);
 
       const pduLed = new THREE.Mesh(
@@ -681,10 +804,10 @@ export function buildBunkerArchitecture(
           roughness: 0.25,
         })
       );
-      pduLed.position.set(5.4, 3.42, -apothem + 1.69);
+      pduLed.position.set(6.7, 3.42, -apothem + 1.69);
       wallGroup.add(pduLed);
 
-      for (const cx of [5.0, 5.8]) {
+      for (const cx of [6.3, 7.1]) {
         const pduConduit = new THREE.Mesh(
           new THREE.CylinderGeometry(0.08, 0.08, BUNKER_CEILING_Y - 4.0, 8),
           galvanizedSteelMat
@@ -1147,7 +1270,8 @@ export function buildBunkerArchitecture(
     elapsed: number,
     spikeIntensity: number,
     avgLoad: number,
-    lightsOn: boolean
+    lightsOn: boolean,
+    fanRgbOn: boolean
   ) => {
     // Smoothly flip the 3D physical wall breaker lever
     breakerPivot.rotation.x = THREE.MathUtils.damp(
@@ -1168,19 +1292,52 @@ export function buildBunkerArchitecture(
       );
     }
 
-    // Ceiling HVAC turbines spin with true inertia + load-reactive RGB rings (controlled spike speed)
-    const targetRpm = 2.4 + (avgLoad / 100) * 3.4 + spikeIntensity * 2.0;
-    computeLoadRgbColor(
-      Math.min(100, avgLoad + spikeIntensity * 35),
-      true,
-      _rgbColor
+    // Smooth architectural backlit pulse on KOUZU INDUSTRIES center wall signage (glows richly in dark mode too!)
+    const brandBreath = 0.5 + 0.5 * Math.sin(elapsed * 1.45);
+    const targetBrandFace = (lightsOn ? 1.48 : 1.85) + brandBreath * 0.18 + spikeIntensity * 0.22;
+    const targetBrandBar = (lightsOn ? 1.95 : 2.45) + brandBreath * 0.28 + spikeIntensity * 0.35;
+    const targetHaloOpacity = (lightsOn ? 0.42 : 0.68) + brandBreath * 0.08;
+    kouzuFaceMat.emissiveIntensity = THREE.MathUtils.damp(
+      kouzuFaceMat.emissiveIntensity,
+      targetBrandFace,
+      6,
+      dt
     );
+    kouzuLedBarMat.emissiveIntensity = THREE.MathUtils.damp(
+      kouzuLedBarMat.emissiveIntensity,
+      targetBrandBar,
+      6,
+      dt
+    );
+    kouzuWallHaloMat.opacity = THREE.MathUtils.damp(
+      kouzuWallHaloMat.opacity,
+      targetHaloOpacity,
+      6,
+      dt
+    );
+
+    // Ceiling HVAC turbines spin with true inertia + animated RGB spectrum halo rings (ON/OFF toggleable)
+    const targetRpm = 2.4 + (avgLoad / 100) * 3.4 + spikeIntensity * 2.0;
+    const rgbCycleSpeed = 0.14 + (avgLoad / 100) * 0.1 + spikeIntensity * 0.14;
+    const targetEmissive = fanRgbOn ? 1.75 + spikeIntensity * 0.55 : 0.0;
     for (let i = 0; i < turbines.length; i++) {
       const t = turbines[i];
       t.currentSpeed = THREE.MathUtils.damp(t.currentSpeed, targetRpm, 1.5, dt);
       t.rotor.rotation.y += dt * t.currentSpeed * t.dir;
-      t.rgbRingMat.color.lerp(_rgbColor, Math.min(1, dt * 6));
-      t.rgbRingMat.emissive.lerp(_rgbColor, Math.min(1, dt * 6));
+      if (fanRgbOn) {
+        _rgbColor.setHSL((elapsed * rgbCycleSpeed + i * 0.25) % 1, 0.94, 0.55);
+        t.rgbRingMat.color.lerp(_rgbColor, Math.min(1, dt * 8));
+        t.rgbRingMat.emissive.lerp(_rgbColor, Math.min(1, dt * 8));
+      } else {
+        t.rgbRingMat.color.lerp(_rgbOffColor, Math.min(1, dt * 10));
+        t.rgbRingMat.emissive.lerp(_rgbOffColor, Math.min(1, dt * 10));
+      }
+      t.rgbRingMat.emissiveIntensity = THREE.MathUtils.damp(
+        t.rgbRingMat.emissiveIntensity,
+        targetEmissive,
+        9,
+        dt
+      );
     }
 
     // Drift subtle dust motes

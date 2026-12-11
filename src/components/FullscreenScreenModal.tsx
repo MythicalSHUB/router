@@ -34,14 +34,6 @@ import { Kbd } from './ui/kbd';
 import { LiveWaveformChart } from './ui/live-waveform-chart';
 import { Progress } from './ui/progress';
 import { ScrollArea } from './ui/scroll-area';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from './ui/table';
 import { Tabs, TabsList, TabsPanel, TabsTab } from './ui/tabs';
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip';
 
@@ -791,102 +783,105 @@ export function FullscreenScreenModal({
                   </div>
                 </TabsPanel>
 
-                {/* Tab 2: Full-Height Borderless Activity Log */}
+                {/* Tab 2: Simple, Clean Activity Feed */}
                 <TabsPanel value="events" className="flex min-h-0 flex-1 flex-col">
                   <div
                     className={cn(
-                      'flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl p-2 transition-colors duration-300',
+                      'flex min-h-0 flex-1 flex-col gap-3 overflow-hidden rounded-2xl p-4 transition-colors duration-300',
                       theme.cardBg
                     )}
                   >
+                    <div className="flex shrink-0 items-center justify-between">
+                      <span className="text-xs font-semibold text-white/85">
+                        Recent Activity
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums text-white/45">
+                        {filteredLogs.length} events
+                      </span>
+                    </div>
+
                     <ScrollArea className="min-h-0 flex-1">
-                      <Table>
-                        <TableHeader className={cn('border-0 backdrop-blur-none', theme.cardBg)}>
-                          <TableRow className="hover:bg-transparent">
-                            <TableHead className="text-white/55">Time</TableHead>
-                            <TableHead className="text-white/55">Type</TableHead>
-                            <TableHead className="text-white/55">Routed Nodes</TableHead>
-                            <TableHead className="text-right text-white/55">Status</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody className="divide-y-0">
-                          {filteredLogs.length === 0 ? (
-                            <TableRow className="hover:bg-transparent">
-                              <TableCell
-                                colSpan={4}
-                                className="py-10 text-center font-sans text-white/50"
+                      {filteredLogs.length === 0 ? (
+                        <div className="py-12 text-center text-sm text-white/50">
+                          Waiting for live activity...
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-2 pr-1 xl:grid-cols-2">
+                          {filteredLogs.map((log) => {
+                            const routeEntries = Object.entries(log.routes);
+                            const totalReqs = isMain
+                              ? routeEntries.reduce((sum, [, count]) => sum + count, 0)
+                              : log.routes[activeScreenId] ?? 0;
+
+                            const primaryTargetId = routeEntries[0]?.[0] ?? null;
+                            const targetSummary =
+                              routeEntries.length === 0
+                                ? 'Core Router'
+                                : routeEntries.length <= 2
+                                  ? routeEntries.map(([id]) => id.toUpperCase()).join(', ')
+                                  : `${routeEntries
+                                      .slice(0, 2)
+                                      .map(([id]) => id.toUpperCase())
+                                      .join(', ')} +${routeEntries.length - 2}`;
+
+                            const isError = log.statusCode >= 500;
+                            const isWarn = !isError && log.statusCode >= 400;
+                            const statusText = isError ? 'ERR' : isWarn ? 'WARN' : 'OK';
+                            const statusCls = isError
+                              ? 'bg-rose-500 text-white'
+                              : isWarn
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-emerald-400/90 text-slate-950';
+
+                            const summaryLine = isMain
+                              ? `Routed ${totalReqs || 1} req${totalReqs === 1 ? '' : 's'} → ${targetSummary}`
+                              : `Handled ${totalReqs || 1} request${totalReqs === 1 ? '' : 's'}`;
+
+                            return (
+                              <button
+                                key={log.id}
+                                type="button"
+                                onClick={() => {
+                                  if (isMain && primaryTargetId) {
+                                    onSelectScreen(primaryTargetId);
+                                  }
+                                }}
+                                className={cn(
+                                  'flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors duration-150',
+                                  theme.itemBg,
+                                  isMain && primaryTargetId ? 'cursor-pointer' : 'cursor-default'
+                                )}
                               >
-                                Waiting for live routing events...
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            filteredLogs.map((log, idx) => {
-                              const routeEntries = Object.entries(log.routes);
-                              return (
-                                <TableRow
-                                  key={log.id}
-                                  className={cn(
-                                    idx % 2 === 1 ? 'bg-white/[0.025]' : 'bg-transparent',
-                                    'hover:bg-white/[0.06]'
-                                  )}
-                                >
-                                  <TableCell className="whitespace-nowrap text-white/60">
-                                    {log.timestamp}
-                                  </TableCell>
-                                  <TableCell className="whitespace-nowrap">
-                                    <Badge
-                                      size="sm"
-                                      className={cn(
-                                        'rounded-md border-0 font-mono',
-                                        log.front
-                                          ? 'bg-amber-400 text-slate-950'
-                                          : cn(theme.elevatedBg, 'text-white/80')
-                                      )}
-                                    >
-                                      {log.front ? 'FRONT' : 'BATCH'}
-                                    </Badge>
-                                  </TableCell>
-                                  <TableCell>
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      {routeEntries.length === 0 ? (
-                                        <span className="text-white/40">—</span>
-                                      ) : (
-                                        routeEntries.map(([nodeId, count]) => (
-                                          <Button
-                                            key={nodeId}
-                                            size="xs"
-                                            onClick={() => onSelectScreen(nodeId)}
-                                            className={cn(
-                                              'h-5 border-0 px-2 font-mono text-[10.5px]',
-                                              nodeId === activeScreenId
-                                                ? theme.activeBtn
-                                                : cn(theme.elevatedBg, 'text-white/85 hover:text-white')
-                                            )}
-                                          >
-                                            {nodeId.toUpperCase()} ×{count}
-                                          </Button>
-                                        ))
-                                      )}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <Badge
+                                    size="sm"
                                     className={cn(
-                                      'whitespace-nowrap text-right font-semibold',
-                                      log.statusCode >= 500
-                                        ? 'text-rose-400'
-                                        : log.statusCode >= 400
-                                          ? 'text-amber-300'
-                                          : 'text-emerald-400'
+                                      'w-12 justify-center rounded-md border-0 font-mono text-[10.5px] font-bold',
+                                      statusCls
                                     )}
                                   >
-                                    {log.statusCode}
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })
-                          )}
-                        </TableBody>
-                      </Table>
+                                    {statusText}
+                                  </Badge>
+                                  <span className="truncate text-xs font-medium text-white/90">
+                                    {summaryLine}
+                                  </span>
+                                  {log.front && (
+                                    <Badge
+                                      size="sm"
+                                      className="rounded-md border-0 bg-amber-400/20 font-mono text-[10px] font-semibold text-amber-300"
+                                    >
+                                      Priority
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-white/45">
+                                  {log.timestamp}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </ScrollArea>
                   </div>
                 </TabsPanel>

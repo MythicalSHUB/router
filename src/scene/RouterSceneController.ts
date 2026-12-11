@@ -117,6 +117,7 @@ export class RouterSceneController {
   private switchboardAccentLight: THREE.PointLight;
   private roomLightsOn = true;
   private roomLightLevel = 1.0;
+  private fanRgbOn = true;
 
   // Targeting laser link line
   private targetBeamLine: THREE.Line;
@@ -505,6 +506,10 @@ export class RouterSceneController {
     if (notifyReact) {
       this.callbacks.onToggleRoomLights(next);
     }
+  }
+
+  public setFanRgb(on: boolean) {
+    this.fanRgbOn = on;
   }
 
   public focusSwitchboard() {
@@ -1067,7 +1072,8 @@ export class RouterSceneController {
       this.elapsed,
       this.spikeSmooth,
       summary.coreLoad,
-      this.roomLightsOn
+      this.roomLightsOn,
+      this.fanRgbOn
     );
 
     // 5. Update Main Server & All 7 Server Node Racks
@@ -1078,7 +1084,8 @@ export class RouterSceneController {
       summary.coreLoad,
       this.spikeSmooth,
       activeHover === 'router',
-      this.selectedId === 'router'
+      this.selectedId === 'router',
+      this.fanRgbOn
     );
 
     for (let i = 0; i < this.nodeRacks.length; i++) {
@@ -1090,7 +1097,8 @@ export class RouterSceneController {
         this.elapsed,
         st,
         activeHover === rack.nodeId,
-        this.selectedId === rack.nodeId
+        this.selectedId === rack.nodeId,
+        this.fanRgbOn
       );
     }
 
@@ -1108,7 +1116,8 @@ export class RouterSceneController {
       summary,
       this.sim.nodes,
       this.sim.logs,
-      this.crewAndRobotsRig.getRobotStatuses()
+      this.crewAndRobotsRig.getRobotStatuses(),
+      this.fanRgbOn
     );
 
     // Update live 3D LCD monitors (~4 Hz) with real Swarm Router telemetry & routed events

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { ServerNodeState } from '../types/router';
 import { WorkstationSeatAnchor } from './nocDisplaysAndDesks';
 
@@ -25,17 +26,19 @@ export interface ServerCrewAndRobotsRig {
 
 interface ArticulatedHumanParts {
   root: THREE.Group;
-  pelvis: THREE.Group;
-  torso: THREE.Group;
-  head: THREE.Group;
-  shoulderL: THREE.Group;
-  elbowL: THREE.Group;
-  shoulderR: THREE.Group;
-  elbowR: THREE.Group;
-  hipL: THREE.Group;
-  kneeL: THREE.Group;
-  hipR: THREE.Group;
-  kneeR: THREE.Group;
+  pelvis: THREE.Object3D;
+  torso: THREE.Object3D;
+  head: THREE.Object3D;
+  shoulderL: THREE.Object3D;
+  elbowL: THREE.Object3D;
+  shoulderR: THREE.Object3D;
+  elbowR: THREE.Object3D;
+  hipL: THREE.Object3D;
+  kneeL: THREE.Object3D;
+  hipR: THREE.Object3D;
+  kneeR: THREE.Object3D;
+  pelvisBaseY: number;
+  ready: boolean;
   scanBeam?: THREE.Mesh;
   scanBeamMat?: THREE.MeshBasicMaterial;
 }
@@ -220,8 +223,16 @@ export function buildServerCrewAndRobots(
   };
 
   // ============================================================================
-  // 1. SHARED SCULPTED ANATOMICAL GEOMETRIES FOR MEN & WOMEN (~3.75 / ~3.52 TALL)
+  // 1. REAL SLOYD-HUMAN.PLY SKINNED TECHNICIANS (~3.72m Male / ~3.52m Female)
+  //    Loads /models/sloyd-human.ply once, auto-skins onto an 11-bone skeleton,
+  //    paints multi-zone technician uniforms (boots, cargo pants, polo/jacket,
+  //    reflective hi-vis vest, gloves, skin & hair), and attaches 3D tech gear!
   // ============================================================================
+  const PLY_RAW_HEIGHT = 172.68;
+  const PLY_TARGET_HEIGHT = 3.72;
+  const PLY_SCALE = PLY_TARGET_HEIGHT / PLY_RAW_HEIGHT; // ~0.021543 units/cm
+  const PLY_PELVIS_Y = 86.0 * PLY_SCALE; // ~1.853m standing hip height
+
   const humanShadowGeo = trackGeo(new THREE.PlaneGeometry(2.2, 2.2));
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -232,193 +243,101 @@ export function buildServerCrewAndRobots(
     })
   );
 
-  // Smooth sculpted cranium-to-chin head profile (origin at head center)
-  const headLathePts = [
-    new THREE.Vector2(0.001, -0.24), // chin tip
-    new THREE.Vector2(0.11, -0.21),  // jaw curve
-    new THREE.Vector2(0.175, -0.11), // cheeks
-    new THREE.Vector2(0.205, 0.02),  // temples
-    new THREE.Vector2(0.21, 0.13),   // upper cranium
-    new THREE.Vector2(0.15, 0.23),   // crown
-    new THREE.Vector2(0.001, 0.265), // top of head
+  // Sculpted 3D Technician Equipment Geometries (mounted directly to PLY skeleton bones!)
+  // Safety Hard Hat (dome + curved brim + top ridge + front LED headlamp)
+  const hardHatDomePts = [
+    new THREE.Vector2(0.001, 0.25),
+    new THREE.Vector2(0.14, 0.235),
+    new THREE.Vector2(0.22, 0.16),
+    new THREE.Vector2(0.245, 0.04),
+    new THREE.Vector2(0.252, -0.02),
+    new THREE.Vector2(0.275, -0.03),
   ];
-  const sculptedHeadGeo = trackGeo(new THREE.LatheGeometry(headLathePts, 18));
-  sculptedHeadGeo.scale(0.95, 1.0, 1.04);
-
-  const neckGeo = trackGeo(new THREE.CylinderGeometry(0.088, 0.108, 0.2, 12));
-  const earGeo = trackGeo(new THREE.SphereGeometry(0.044, 8, 8));
-  earGeo.scale(0.45, 1.1, 0.72);
-  const eyeScleraGeo = trackGeo(new THREE.SphereGeometry(0.026, 8, 8));
-  const eyePupilGeo = trackGeo(new THREE.SphereGeometry(0.015, 8, 8));
-  const noseGeo = trackGeo(new THREE.CapsuleGeometry(0.02, 0.048, 4, 8));
-
-  // Sculpted Male Torso (athletic broad shoulders tapering cleanly to waist & hips)
-  const maleTorsoPts = [
-    new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(0.32, 0.04),  // pelvis join
-    new THREE.Vector2(0.33, 0.22),  // waist
-    new THREE.Vector2(0.37, 0.48),  // ribcage
-    new THREE.Vector2(0.44, 0.76),  // broad chest / lats
-    new THREE.Vector2(0.43, 0.92),  // shoulder yoke
-    new THREE.Vector2(0.26, 1.02),  // trapezius slope
-    new THREE.Vector2(0.12, 1.06),  // collar base
-    new THREE.Vector2(0.001, 1.07),
-  ];
-  const maleTorsoGeo = trackGeo(new THREE.LatheGeometry(maleTorsoPts, 18));
-  maleTorsoGeo.scale(1.04, 1.0, 0.64);
-
-  // Sculpted Female Torso (natural hourglass waist, contoured ribcage, graceful shoulders)
-  const femaleTorsoPts = [
-    new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(0.34, 0.04),  // hip curve
-    new THREE.Vector2(0.26, 0.26),  // slender waist
-    new THREE.Vector2(0.33, 0.54),  // contoured ribcage / bust
-    new THREE.Vector2(0.37, 0.78),  // shoulders
-    new THREE.Vector2(0.35, 0.91),
-    new THREE.Vector2(0.21, 1.0),   // trapezius slope
-    new THREE.Vector2(0.1, 1.04),
-    new THREE.Vector2(0.001, 1.05),
-  ];
-  const femaleTorsoGeo = trackGeo(new THREE.LatheGeometry(femaleTorsoPts, 18));
-  femaleTorsoGeo.scale(1.02, 1.0, 0.68);
-
-  // Contoured Hi-Vis Safety Vest Shell (hugs torso organically instead of a box!)
-  const maleVestGeo = trackGeo(maleTorsoGeo.clone());
-  maleVestGeo.scale(1.045, 0.88, 1.06);
-  const femaleVestGeo = trackGeo(femaleTorsoGeo.clone());
-  femaleVestGeo.scale(1.045, 0.88, 1.06);
-
-  const collarRingGeo = trackGeo(new THREE.TorusGeometry(0.155, 0.036, 8, 16));
-  const waistBeltGeo = trackGeo(new THREE.TorusGeometry(0.33, 0.042, 8, 18));
-  waistBeltGeo.scale(1.02, 0.68, 1.0);
-  const reflectiveBandGeo = trackGeo(new THREE.TorusGeometry(0.36, 0.024, 6, 18));
-  reflectiveBandGeo.scale(1.04, 0.68, 1.0);
-
-  // Sculpted Rounded Pelvis / Hips
-  const pelvisSculptGeo = trackGeo(new THREE.SphereGeometry(0.33, 14, 10));
-  pelvisSculptGeo.scale(1.06, 0.62, 0.72);
-
-  // Sculpted Deltoid Shoulder Caps + Tapered Limbs (zero blocky sticks!)
-  const shoulderCapGeo = trackGeo(new THREE.SphereGeometry(0.125, 12, 10));
-  const elbowJointGeo = trackGeo(new THREE.SphereGeometry(0.088, 10, 8));
-  const kneeJointGeo = trackGeo(new THREE.SphereGeometry(0.118, 10, 8));
-  const upperArmGeo = trackGeo(createSculptedLimbGeometry(0.115, 0.102, 0.086, 0.58, 0.42, 12));
-  const forearmGeo = trackGeo(createSculptedLimbGeometry(0.088, 0.082, 0.064, 0.54, 0.36, 12));
-  const handSculptGeo = trackGeo(new THREE.SphereGeometry(0.075, 10, 8));
-  handSculptGeo.scale(0.85, 1.15, 0.55);
-
-  const thighGeo = trackGeo(createSculptedLimbGeometry(0.165, 0.145, 0.118, 0.88, 0.4, 14));
-  const shinGeo = trackGeo(createSculptedLimbGeometry(0.12, 0.116, 0.082, 0.86, 0.34, 14));
-
-  // Sculpted Ergonomic Work Sneaker / Boot (beveled sole + curved toe dome + ankle collar)
-  const shoeSoleGeo = trackGeo(createBeveledPillGeometry(0.21, 0.46, 0.075, 0.095, 0.02));
-  shoeSoleGeo.rotateX(Math.PI / 2);
-  const shoeUpperGeo = trackGeo(new THREE.SphereGeometry(0.135, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58));
-  shoeUpperGeo.scale(0.82, 0.88, 1.55);
-
-  // Sculpted Flowing Hairstyles (Organic curved geometry — zero boxes!)
-  const hairCrownGeo = trackGeo(
-    new THREE.SphereGeometry(0.224, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62)
+  const hardHatDomeGeo = trackGeo(new THREE.LatheGeometry(hardHatDomePts, 20));
+  hardHatDomeGeo.scale(0.96, 1.0, 1.12);
+  const hardHatBrimGeo = trackGeo(
+    new THREE.CylinderGeometry(0.26, 0.29, 0.024, 18, 1, false, -0.95, 1.9)
   );
-  hairCrownGeo.scale(0.96, 1.04, 1.05);
+  const hardHatRidgeGeo = trackGeo(createBeveledPillGeometry(0.095, 0.045, 0.44, 0.03, 0.012));
+  const headlampBodyGeo = trackGeo(createBeveledPillGeometry(0.11, 0.06, 0.05, 0.02, 0.01));
+  const headlampLensGeo = trackGeo(new THREE.PlaneGeometry(0.078, 0.034));
 
-  // Flowing curved female ponytail using TubeGeometry along a sweeping S-curve!
-  const ponyCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.08, -0.2),
-    new THREE.Vector3(0, 0.02, -0.34),
-    new THREE.Vector3(0, -0.18, -0.39),
-    new THREE.Vector3(0, -0.44, -0.35),
-  ]);
-  const femalePonytailGeo = trackGeo(new THREE.TubeGeometry(ponyCurve, 14, 0.078, 10, false));
-  const hairCuffGeo = trackGeo(new THREE.TorusGeometry(0.082, 0.018, 8, 14));
-  const femaleBunGeo = trackGeo(new THREE.SphereGeometry(0.12, 12, 10));
-  const bobSweepCurveL = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.18, 0.14, 0.02),
-    new THREE.Vector3(-0.22, -0.04, -0.02),
-    new THREE.Vector3(-0.16, -0.24, 0.04),
-  ]);
-  const femaleBobSideLGeo = trackGeo(new THREE.TubeGeometry(bobSweepCurveL, 12, 0.068, 8, false));
-  const bobSweepCurveR = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.18, 0.14, 0.02),
-    new THREE.Vector3(0.22, -0.04, -0.02),
-    new THREE.Vector3(0.16, -0.24, 0.04),
-  ]);
-  const femaleBobSideRGeo = trackGeo(new THREE.TubeGeometry(bobSweepCurveR, 12, 0.068, 8, false));
-
-  // Men's sculpted swept hair crest (curved organic contour)
-  const maleSweptCrestGeo = trackGeo(new THREE.SphereGeometry(0.175, 14, 10));
-  maleSweptCrestGeo.scale(1.05, 0.56, 1.28);
-
-  // Curved Comms Headset & Sleek Tech Eyewear
-  const headsetBandGeo = trackGeo(new THREE.TorusGeometry(0.235, 0.018, 8, 18, Math.PI));
-  const headsetCupGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.056, 0.036, 12));
+  // NOC Over-Head Comms Headset + Protective Tech Safety Glasses
+  const headsetBandGeo = trackGeo(new THREE.TorusGeometry(0.23, 0.02, 8, 20, Math.PI));
+  const headsetCupGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.062, 0.042, 14));
   const micBoomCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.22, -0.01, 0),
-    new THREE.Vector3(-0.2, -0.09, 0.14),
-    new THREE.Vector3(-0.08, -0.11, 0.24),
+    new THREE.Vector3(-0.22, -0.01, 0.02),
+    new THREE.Vector3(-0.21, -0.09, 0.16),
+    new THREE.Vector3(-0.08, -0.11, 0.26),
   ]);
-  const micBoomGeo = trackGeo(new THREE.TubeGeometry(micBoomCurve, 10, 0.008, 6, false));
+  const micBoomGeo = trackGeo(new THREE.TubeGeometry(micBoomCurve, 10, 0.009, 6, false));
   const techVisorGlassGeo = trackGeo(
-    new THREE.CylinderGeometry(0.22, 0.22, 0.075, 14, 1, true, -0.68, 1.36)
+    new THREE.CylinderGeometry(0.215, 0.215, 0.072, 16, 1, true, -0.68, 1.36)
   );
-  const lanyardBadgeGeo = trackGeo(createBeveledPillGeometry(0.11, 0.15, 0.02, 0.02, 0.005));
 
-  // Rugged Curved Handheld Diagnostic Tablet + Ergonomic Thermal Scanner
+  // Industrial Technician Utility Belt + Side Tool Pouches + Walkie-Talkie Radio + Kouzu ID Badge
+  const waistBeltGeo = trackGeo(new THREE.TorusGeometry(0.36, 0.046, 8, 20));
+  waistBeltGeo.scale(1.06, 0.72, 1.0);
+  const beltBuckleGeo = trackGeo(createBeveledPillGeometry(0.13, 0.095, 0.045, 0.02, 0.01));
+  const toolPouchGeo = trackGeo(createBeveledPillGeometry(0.16, 0.22, 0.11, 0.035, 0.014));
+  const radioBodyGeo = trackGeo(createBeveledPillGeometry(0.085, 0.19, 0.06, 0.02, 0.008));
+  const radioAntGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.011, 0.22, 6));
+  const lanyardBadgeGeo = trackGeo(createBeveledPillGeometry(0.115, 0.155, 0.022, 0.02, 0.005));
+  const lanyardStrapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.14, 0.96, 0.08),
+    new THREE.Vector3(-0.06, 0.76, 0.26),
+    new THREE.Vector3(0.08, 0.62, 0.29),
+    new THREE.Vector3(0.15, 0.82, 0.22),
+    new THREE.Vector3(0.13, 0.96, 0.06),
+  ]);
+  const lanyardStrapGeo = trackGeo(new THREE.TubeGeometry(lanyardStrapCurve, 14, 0.009, 6, false));
+
+  // Raised Reflective Chest/Waist Safety Bands for Roaming Technicians
+  const reflectiveBandGeo = trackGeo(new THREE.TorusGeometry(0.37, 0.024, 6, 20));
+  reflectiveBandGeo.scale(1.08, 0.72, 1.0);
+
+  // Rugged Curved Handheld Diagnostic Tablet + Ergonomic Thermal Rack Scanner
   const tabletHullGeo = trackGeo(createBeveledPillGeometry(0.52, 0.36, 0.04, 0.05, 0.012));
   const tabletScreenGeo = trackGeo(new THREE.PlaneGeometry(0.44, 0.28));
   const scannerBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.046, 0.34, 12));
   const scannerGripGeo = trackGeo(new THREE.CapsuleGeometry(0.034, 0.14, 5, 8));
   const techBeamGeo = trackGeo(new THREE.ConeGeometry(0.62, 2.25, 18, 1, true));
 
-  // Realistic Studio PBR Material Palette for Crew
-  const skinMats = [0xf2c8a4, 0xd9a17a, 0x9b6442, 0xe8ba95, 0xc48a62].map((hex) =>
-    trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.58, metalness: 0.02 }))
-  );
-  const hairMats = [0x1a1615, 0x3b2618, 0x623d23, 0x241f1e, 0x865934].map((hex) =>
-    trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.42, metalness: 0.08 }))
-  );
-  const outfitTopMats = [
-    0x1d3b61, // Deep Ops Navy
-    0x234c5c, // Slate Teal
-    0x2f3c4e, // Tactical Charcoal
-    0x1d4d42, // Data-Center Forest
-    0x393456, // Deep Indigo
-    0x445266, // Steel Slate
-  ].map((hex) =>
-    trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.82, metalness: 0.05 }))
-  );
+  // Shared Studio PBR Materials for Technician Gear
   const hiVisVestMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xe07a08, roughness: 0.68, metalness: 0.06 })
+    new THREE.MeshStandardMaterial({ color: 0xe67e0a, roughness: 0.56, metalness: 0.08 })
+  );
+  const hardHatWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xeaf0f6, roughness: 0.28, metalness: 0.18 })
+  );
+  const hardHatAmberMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.18 })
   );
   const hiVisReflectMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.55,
-      roughness: 0.28,
-      metalness: 0.4,
+      emissiveIntensity: 0.75,
+      roughness: 0.24,
+      metalness: 0.45,
     })
   );
-  const pantsDarkMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x1a212d, roughness: 0.86, metalness: 0.03 })
-  );
-  const pantsSlateMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x283242, roughness: 0.84, metalness: 0.04 })
-  );
-  const shoeMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x12161e, roughness: 0.52, metalness: 0.16 })
-  );
-  const shoeSoleMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xdbe3ec, roughness: 0.68, metalness: 0.04 })
+  const headlampGlowMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe0f2fe,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+    })
   );
   const darkMetalMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x141923, roughness: 0.38, metalness: 0.65 })
   );
+  const pouchFabricMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e2633, roughness: 0.82, metalness: 0.08 })
+  );
   const chromeTrimMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xb2bcc9, roughness: 0.24, metalness: 0.9 })
-  );
-  const whiteScleraMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35 })
   );
   const visorTintMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -426,14 +345,14 @@ export function buildServerCrewAndRobots(
       roughness: 0.12,
       metalness: 0.4,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.45,
     })
   );
   const badgeCyanMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.6,
+      emissiveIntensity: 0.85,
       roughness: 0.25,
     })
   );
@@ -446,214 +365,455 @@ export function buildServerCrewAndRobots(
     })
   );
 
-  // ============================================================================
-  // BUILD TOWER-SCALE SCULPTED ARTICULATED HUMAN ACTOR (~3.75m Male / ~3.52m Female)
-  // ============================================================================
-  const buildHumanActor = (opts: {
-    gender: 'male' | 'female';
-    variantIdx: number;
-    withHiVisVest: boolean;
-    withTools: boolean;
-  }): ArticulatedHumanParts => {
-    const { gender, variantIdx, withHiVisVest, withTools } = opts;
-    const isFemale = gender === 'female';
-    const skinMat = skinMats[variantIdx % skinMats.length];
-    const hairMat = hairMats[(variantIdx * 2 + (isFemale ? 1 : 0)) % hairMats.length];
-    const topMat = outfitTopMats[variantIdx % outfitTopMats.length];
-    const pantsMat = variantIdx % 2 === 0 ? pantsDarkMat : pantsSlateMat;
+  // Shared vertex-colored PBR material for all skinned sloyd-human.ply technicians (1 material!)
+  const plyTechnicianMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.64,
+      metalness: 0.08,
+    })
+  );
 
-    const root = new THREE.Group();
-    const scaleH = isFemale ? 0.94 : 1.01;
-    root.scale.setScalar(scaleH);
+  const skinPalette = [0xeec29d, 0xd49c74, 0x9b6442, 0xe4b48c, 0xc0865e];
+  const hairPalette = [0x1c1715, 0x3c2719, 0x5c3921, 0x241f1e, 0x7b502c];
+  const uniformTopPalette = [
+    0x1e3f68, // Kouzu Ops Navy
+    0x1e5262, // Data-Center Teal
+    0x2c3b4f, // Tactical Slate
+    0x1d4f44, // Cooling Ops Forest
+    0x323b5c, // Core Indigo
+    0x394b61, // Steel Blue
+  ];
+  const pantsPalette = [0x171d28, 0x222b3a, 0x1b232e];
 
-    // Contact shadow disc
-    const shadow = new THREE.Mesh(humanShadowGeo, shadowMat);
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.018;
-    root.add(shadow);
+  // Helper: create a smooth 11-bone humanoid skeleton matching exact sloyd-human.ply cm landmarks
+  const createPlySkeleton = () => {
+    const S = PLY_SCALE;
+    const pelvis = new THREE.Bone();
+    pelvis.name = 'pelvis';
+    pelvis.position.set(0, 86.0 * S, 0);
 
-    // Sculpted Pelvis (standing hip height y = 1.92 -> total standing height ~3.76!)
-    const pelvis = new THREE.Group();
-    pelvis.position.set(0, 1.92, 0);
-    const pelvisMesh = new THREE.Mesh(pelvisSculptGeo, pantsMat);
-    pelvisMesh.scale.set(isFemale ? 1.02 : 1.04, 1.0, 1.0);
-    pelvisMesh.castShadow = !isSoftwareGl;
-    pelvis.add(pelvisMesh);
-    root.add(pelvis);
+    const spine = new THREE.Bone();
+    spine.name = 'spine';
+    spine.position.set(0, 16.0 * S, 0); // Y = 102
+    pelvis.add(spine);
 
-    // Sculpted Torso
-    const torso = new THREE.Group();
-    torso.position.set(0, 0.08, 0);
-    pelvis.add(torso);
+    const head = new THREE.Bone();
+    head.name = 'head';
+    head.position.set(0, 49.0 * S, 3.0 * S); // Y = 151
+    spine.add(head);
 
-    const torsoMesh = new THREE.Mesh(
-      isFemale ? femaleTorsoGeo : maleTorsoGeo,
-      topMat
-    );
-    torsoMesh.castShadow = !isSoftwareGl;
-    torso.add(torsoMesh);
+    const shoulderL = new THREE.Bone();
+    shoulderL.name = 'shoulderL';
+    shoulderL.position.set(-20.5 * S, 36.0 * S, -2.0 * S); // (-20.5, 138, -2)
+    spine.add(shoulderL);
 
-    // Contoured Hi-Vis Safety Vest + Reflective Strips for Floor Engineers
-    if (withHiVisVest) {
-      const vest = new THREE.Mesh(
-        isFemale ? femaleVestGeo : maleVestGeo,
-        hiVisVestMat
-      );
-      vest.position.y = 0.06;
-      vest.castShadow = !isSoftwareGl;
-      torso.add(vest);
+    const elbowL = new THREE.Bone();
+    elbowL.name = 'elbowL';
+    elbowL.position.set(-17.5 * S, -17.0 * S, 3.5 * S); // (-38, 121, 1.5)
+    shoulderL.add(elbowL);
 
-      for (const ry of [0.34, 0.62]) {
-        const band = new THREE.Mesh(reflectiveBandGeo, hiVisReflectMat);
-        band.rotation.x = Math.PI / 2;
-        band.position.y = ry;
-        band.scale.setScalar(isFemale ? 0.88 : 1.02);
-        torso.add(band);
+    const shoulderR = new THREE.Bone();
+    shoulderR.name = 'shoulderR';
+    shoulderR.position.set(20.5 * S, 36.0 * S, -2.0 * S); // (20.5, 138, -2)
+    spine.add(shoulderR);
+
+    const elbowR = new THREE.Bone();
+    elbowR.name = 'elbowR';
+    elbowR.position.set(17.5 * S, -17.0 * S, 3.5 * S); // (38, 121, 1.5)
+    shoulderR.add(elbowR);
+
+    const hipL = new THREE.Bone();
+    hipL.name = 'hipL';
+    hipL.position.set(-10.5 * S, -4.0 * S, 0.5 * S); // (-10.5, 82, 0.5)
+    pelvis.add(hipL);
+
+    const kneeL = new THREE.Bone();
+    kneeL.name = 'kneeL';
+    kneeL.position.set(-4.2 * S, -34.0 * S, -4.6 * S); // (-14.7, 48, -4.1)
+    hipL.add(kneeL);
+
+    const hipR = new THREE.Bone();
+    hipR.name = 'hipR';
+    hipR.position.set(10.5 * S, -4.0 * S, 0.5 * S); // (10.5, 82, 0.5)
+    pelvis.add(hipR);
+
+    const kneeR = new THREE.Bone();
+    kneeR.name = 'kneeR';
+    kneeR.position.set(4.2 * S, -34.0 * S, -4.6 * S); // (14.7, 48, -4.1)
+    hipR.add(kneeR);
+
+    const bones = [
+      pelvis,    // 0
+      spine,     // 1
+      head,      // 2
+      shoulderL, // 3
+      elbowL,    // 4
+      shoulderR, // 5
+      elbowR,    // 6
+      hipL,      // 7
+      kneeL,     // 8
+      hipR,      // 9
+      kneeR,     // 10
+    ];
+    pelvis.updateMatrixWorld(true);
+    const skeleton = new THREE.Skeleton(bones);
+    return {
+      skeleton,
+      pelvis,
+      torso: spine,
+      head,
+      shoulderL,
+      elbowL,
+      shoulderR,
+      elbowR,
+      hipL,
+      kneeL,
+      hipR,
+      kneeR,
+    };
+  };
+
+  // Precompute smooth anatomical skinning weights on sloyd-human.ply ONCE
+  const prepareSkinnedPlyBase = (rawGeo: THREE.BufferGeometry): THREE.BufferGeometry => {
+    const geo = rawGeo;
+    geo.computeVertexNormals();
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const count = pos.count;
+
+    const skinIndices = new Uint16Array(count * 4);
+    const skinWeights = new Float32Array(count * 4);
+
+    for (let i = 0; i < count; i++) {
+      const rx = pos.getX(i);
+      const ry = pos.getY(i);
+      const rz = pos.getZ(i);
+
+      // Scale geometry directly into tower-scale world units (feet at y = 0)
+      pos.setXYZ(i, rx * PLY_SCALE, Math.max(0, ry + 0.055) * PLY_SCALE, rz * PLY_SCALE);
+
+      const ax = Math.abs(rx);
+      let i0 = 0, w0 = 1, i1 = 0, w1 = 0, i2 = 0, w2 = 0;
+
+      if (ry < 84.0) {
+        // Legs: left (7/8) or right (9/10), smoothly blended at knee (40..56) and hip (73..84)
+        const isRight = rx >= 0;
+        const hipIdx = isRight ? 9 : 7;
+        const kneeIdx = isRight ? 10 : 8;
+        const shinW = 1 - THREE.MathUtils.smoothstep(ry, 40.0, 56.0);
+        const pelvisW = THREE.MathUtils.smoothstep(ry, 73.0, 84.0);
+        const legW = 1 - pelvisW;
+        i0 = pelvisW > 0.001 ? 0 : hipIdx;
+        w0 = pelvisW > 0.001 ? pelvisW : legW * (1 - shinW);
+        i1 = pelvisW > 0.001 ? hipIdx : kneeIdx;
+        w1 = pelvisW > 0.001 ? legW * (1 - shinW) : legW * shinW;
+        i2 = kneeIdx;
+        w2 = pelvisW > 0.001 ? legW * shinW : 0;
+      } else if (ax > 19.5 && ry > 93.0) {
+        // Arms: left (3/4) or right (5/6), smoothly blended at shoulder (19.5..24.5) and elbow (34..42)
+        const isRight = rx >= 0;
+        const shIdx = isRight ? 5 : 3;
+        const elIdx = isRight ? 6 : 4;
+        const armBlend = THREE.MathUtils.smoothstep(ax, 19.5, 25.0);
+        const forearmBlend = THREE.MathUtils.smoothstep(ax, 33.5, 42.5);
+        i0 = 1; // spine
+        w0 = 1 - armBlend;
+        i1 = shIdx;
+        w1 = armBlend * (1 - forearmBlend);
+        i2 = elIdx;
+        w2 = armBlend * forearmBlend;
+      } else {
+        // Pelvis (0) -> Spine (1) -> Head (2)
+        const spineW = THREE.MathUtils.smoothstep(ry, 86.0, 104.0);
+        const headW = THREE.MathUtils.smoothstep(ry, 146.5, 154.0);
+        i0 = 0;
+        w0 = 1 - spineW;
+        i1 = 1;
+        w1 = spineW * (1 - headW);
+        i2 = 2;
+        w2 = spineW * headW;
       }
+
+      const sum = w0 + w1 + w2 || 1;
+      const o = i * 4;
+      skinIndices[o] = i0;
+      skinIndices[o + 1] = i1;
+      skinIndices[o + 2] = i2;
+      skinIndices[o + 3] = 0;
+      skinWeights[o] = w0 / sum;
+      skinWeights[o + 1] = w1 / sum;
+      skinWeights[o + 2] = w2 / sum;
+      skinWeights[o + 3] = 0;
     }
 
-    // Tailored Jacket Collar & Utility Belt
-    const collar = new THREE.Mesh(collarRingGeo, topMat);
-    collar.rotation.x = Math.PI / 2;
-    collar.position.y = 1.03;
-    torso.add(collar);
+    pos.needsUpdate = true;
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+    geo.computeBoundingSphere();
+    return geo;
+  };
 
+  // Paint crisp per-vertex technician clothing directly onto a cloned BufferGeometry (shares position/normal/skin buffers!)
+  const createDressedTechnicianGeometry = (
+    baseGeo: THREE.BufferGeometry,
+    opts: {
+      variantIdx: number;
+      gender: 'male' | 'female';
+      withHiVisVest: boolean;
+    }
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(baseGeo.getIndex());
+    geo.setAttribute('position', baseGeo.getAttribute('position'));
+    geo.setAttribute('normal', baseGeo.getAttribute('normal'));
+    geo.setAttribute('skinIndex', baseGeo.getAttribute('skinIndex'));
+    geo.setAttribute('skinWeight', baseGeo.getAttribute('skinWeight'));
+
+    const pos = baseGeo.getAttribute('position') as THREE.BufferAttribute;
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+
+    const cSkin = new THREE.Color(skinPalette[opts.variantIdx % skinPalette.length]);
+    const cHair = new THREE.Color(
+      hairPalette[(opts.variantIdx * 2 + (opts.gender === 'female' ? 1 : 0)) % hairPalette.length]
+    );
+    const cShirt = new THREE.Color(uniformTopPalette[opts.variantIdx % uniformTopPalette.length]);
+    const cCollar = new THREE.Color(0x38bdf8).lerp(cShirt, 0.35);
+    const cPants = new THREE.Color(pantsPalette[opts.variantIdx % pantsPalette.length]);
+    const cKneePad = new THREE.Color(0x11161f);
+    const cBoot = new THREE.Color(0x12161e);
+    const cBootSole = new THREE.Color(0x8c97a6);
+    const cBelt = new THREE.Color(0x11151c);
+    const cVest = new THREE.Color(0xe67e0a);
+    const cReflect = new THREE.Color(0xdbf0ff);
+    const cGlove = new THREE.Color(0x1a2230);
+    const cOut = new THREE.Color();
+
+    const invS = 1 / PLY_SCALE;
+
+    for (let i = 0; i < count; i++) {
+      const x = pos.getX(i) * invS;
+      const y = pos.getY(i) * invS;
+      const z = pos.getZ(i) * invS;
+      const ax = Math.abs(x);
+
+      if (y < 3.4) {
+        // Heavy-duty work boot rubber sole
+        cOut.copy(cBootSole);
+      } else if (y < 14.5) {
+        // Steel-toe technician work boots
+        cOut.copy(cBoot);
+      } else if (y < 98.5 && !(ax > 22 && y > 93)) {
+        // Tactical work trousers + reinforced knee pads
+        if (y > 43.0 && y < 55.5 && z > -5.5) {
+          cOut.copy(cKneePad);
+        } else {
+          cOut.copy(cPants);
+        }
+      } else if (y >= 98.5 && y < 104.0 && ax < 21.0) {
+        // Utility waist belt
+        cOut.copy(cBelt);
+      } else if (ax > 51.0 && y > 93.0) {
+        // Hands: dark ESD anti-static technician gloves on field techs, skin on NOC operators
+        cOut.copy(opts.withHiVisVest ? cGlove : cSkin);
+      } else if (ax > 36.5 && y > 93.0) {
+        // Forearms: long-sleeve jacket for field technicians, rolled-sleeve polo for seated NOC operators
+        cOut.copy(opts.withHiVisVest ? cShirt : cSkin);
+      } else if (y >= 104.0 && y < 148.5) {
+        // Torso & Upper Arms
+        if (opts.withHiVisVest && ax < 20.5 && y >= 104.5 && y < 144.0) {
+          // High-visibility safety vest with bright horizontal & vertical reflective strips
+          const isHorizStripe =
+            (y >= 113.0 && y <= 117.5) || (y >= 127.0 && y <= 131.5);
+          const isVertStrap = ax >= 9.0 && ax <= 13.0 && y > 117.0;
+          const isCenterZip = ax < 1.3 && z > 6.0;
+          if (isCenterZip) {
+            cOut.copy(cBelt);
+          } else if (isHorizStripe || isVertStrap) {
+            cOut.copy(cReflect);
+          } else {
+            cOut.copy(cVest);
+          }
+        } else if (y >= 144.5 && ax < 11.5) {
+          // Crisp Kouzu technician collar trim
+          cOut.copy(cCollar);
+        } else {
+          cOut.copy(cShirt);
+        }
+      } else if (y >= 148.5) {
+        // Neck, Face & Sculpted Hair Cap
+        const isHair =
+          y > 164.5 ||
+          (y > 155.5 && z < 3.2) ||
+          (opts.gender === 'female' && y > 149.5 && z < 0.8);
+        cOut.copy(isHair ? cHair : cSkin);
+      } else {
+        cOut.copy(cShirt);
+      }
+
+      const o = i * 3;
+      colors[o] = cOut.r;
+      colors[o + 1] = cOut.g;
+      colors[o + 2] = cOut.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeBoundingSphere();
+    return geo;
+  };
+
+  // Mount real skinned sloyd-human.ply + sculpted 3D technician gear into an actor slot
+  const attachPlyTechnicianToSlot = (
+    parts: ArticulatedHumanParts,
+    baseGeo: THREE.BufferGeometry,
+    opts: {
+      gender: 'male' | 'female';
+      variantIdx: number;
+      withHiVisVest: boolean;
+      withTools: boolean;
+      isSeated: boolean;
+    }
+  ) => {
+    const S = PLY_SCALE;
+    const sk = createPlySkeleton();
+    const dressedGeo = trackGeo(
+      createDressedTechnicianGeometry(baseGeo, {
+        variantIdx: opts.variantIdx,
+        gender: opts.gender,
+        withHiVisVest: opts.withHiVisVest,
+      })
+    );
+
+    const mesh = new THREE.SkinnedMesh(dressedGeo, plyTechnicianMat);
+    mesh.castShadow = !isSoftwareGl;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.add(sk.pelvis);
+    mesh.bind(sk.skeleton);
+    parts.root.add(mesh);
+
+    // Subtle gender proportion refinement while preserving authentic sloyd-human.ply silhouette
+    const scaleH = opts.gender === 'female' ? 0.94 : 1.01;
+    const scaleW = opts.gender === 'female' ? 0.91 : 1.01;
+    parts.root.scale.set(scaleW, scaleH, scaleH);
+
+    // 1. Utility Tool Belt + Buckle + Twin Technician Tool Pouches (on pelvis bone)
+    const beltY = (100.5 - 86.0) * S;
     const belt = new THREE.Mesh(waistBeltGeo, darkMetalMat);
     belt.rotation.x = Math.PI / 2;
-    belt.position.y = 0.09;
-    torso.add(belt);
+    belt.position.set(0, beltY, 0.02);
+    sk.pelvis.add(belt);
 
-    // Glowing ID Lanyard Badge on Chest
-    const idBadge = new THREE.Mesh(lanyardBadgeGeo, badgeCyanMat);
-    idBadge.position.set(0.16, 0.68, isFemale ? 0.25 : 0.29);
-    torso.add(idBadge);
+    const buckle = new THREE.Mesh(beltBuckleGeo, chromeTrimMat);
+    buckle.position.set(0, beltY, 11.8 * S);
+    sk.pelvis.add(buckle);
 
-    // Sculpted Neck & Organic Head
-    const neck = new THREE.Mesh(neckGeo, skinMat);
-    neck.position.set(0, 1.11, 0);
-    torso.add(neck);
-
-    const head = new THREE.Group();
-    head.position.set(0, 1.38, 0.02);
-    torso.add(head);
-
-    const cranium = new THREE.Mesh(sculptedHeadGeo, skinMat);
-    cranium.castShadow = !isSoftwareGl;
-    head.add(cranium);
-
-    // Ears, Sculpted Nose & Detailed Eyes
     for (const side of [-1, 1]) {
-      const ear = new THREE.Mesh(earGeo, skinMat);
-      ear.position.set(side * 0.195, -0.01, -0.01);
-      head.add(ear);
-
-      const sclera = new THREE.Mesh(eyeScleraGeo, whiteScleraMat);
-      sclera.position.set(side * 0.068, 0.022, 0.192);
-      head.add(sclera);
-
-      const pupil = new THREE.Mesh(eyePupilGeo, darkMetalMat);
-      pupil.position.set(side * 0.068, 0.022, 0.212);
-      head.add(pupil);
+      const pouch = new THREE.Mesh(toolPouchGeo, pouchFabricMat);
+      pouch.position.set(side * 19.2 * S, beltY - 0.05, 1.5 * S);
+      pouch.rotation.y = side * 0.25;
+      sk.pelvis.add(pouch);
     }
 
-    const nose = new THREE.Mesh(noseGeo, skinMat);
-    nose.rotation.x = 0.22;
-    nose.position.set(0, -0.022, 0.218);
-    head.add(nose);
+    // 2. Chest Gear on Spine Bone (Glowing Kouzu ID Lanyard + Reflective Vest Bands + Shoulder Radio)
+    const badge = new THREE.Mesh(lanyardBadgeGeo, badgeCyanMat);
+    badge.position.set(8.8 * S, (128.0 - 102.0) * S, 13.6 * S);
+    sk.torso.add(badge);
 
-    // Sleek Protective Tech Eyewear on Roaming Engineers
-    if (withHiVisVest) {
-      const glasses = new THREE.Mesh(techVisorGlassGeo, visorTintMat);
-      glasses.position.set(0, 0.026, 0.02);
-      head.add(glasses);
-    }
+    const lanyard = new THREE.Mesh(lanyardStrapGeo, darkMetalMat);
+    lanyard.position.set(0, 0.04, 0.02);
+    sk.torso.add(lanyard);
 
-    // Flowing Organic Hairstyles
-    const hairCrown = new THREE.Mesh(hairCrownGeo, hairMat);
-    hairCrown.position.set(0, 0.036, -0.015);
-    hairCrown.rotation.x = -0.16;
-    head.add(hairCrown);
-
-    if (isFemale) {
-      const style = variantIdx % 3;
-      if (style === 0) {
-        const pony = new THREE.Mesh(femalePonytailGeo, hairMat);
-        head.add(pony);
-        const cuff = new THREE.Mesh(hairCuffGeo, chromeTrimMat);
-        cuff.position.set(0, 0.06, -0.23);
-        cuff.rotation.x = 0.3;
-        head.add(cuff);
-      } else if (style === 1) {
-        const bun = new THREE.Mesh(femaleBunGeo, hairMat);
-        bun.position.set(0, 0.14, -0.24);
-        head.add(bun);
-      } else {
-        head.add(new THREE.Mesh(femaleBobSideLGeo, hairMat));
-        head.add(new THREE.Mesh(femaleBobSideRGeo, hairMat));
+    if (opts.withHiVisVest) {
+      for (const bandCm of [115.0, 129.0]) {
+        const band = new THREE.Mesh(reflectiveBandGeo, hiVisReflectMat);
+        band.rotation.x = Math.PI / 2;
+        band.position.set(0, (bandCm - 102.0) * S, 0.02);
+        sk.torso.add(band);
       }
-    } else {
-      const crest = new THREE.Mesh(maleSweptCrestGeo, hairMat);
-      crest.position.set(0, 0.205, 0.02);
-      crest.rotation.x = -0.14;
-      head.add(crest);
+
+      // Clip-on two-way comms radio on technician shoulder
+      const radio = new THREE.Group();
+      radio.position.set(-13.8 * S, (137.0 - 102.0) * S, 9.8 * S);
+      radio.add(new THREE.Mesh(radioBodyGeo, darkMetalMat));
+      const ant = new THREE.Mesh(radioAntGeo, darkMetalMat);
+      ant.position.set(0.02, 0.16, 0);
+      radio.add(ant);
+      sk.torso.add(radio);
     }
 
-    // Curved NOC Comms Headset with Mic Boom
-    const band = new THREE.Mesh(headsetBandGeo, darkMetalMat);
-    band.position.set(0, 0.03, 0);
-    head.add(band);
-    const cup = new THREE.Mesh(headsetCupGeo, darkMetalMat);
-    cup.rotation.z = Math.PI / 2;
-    cup.position.set(-0.215, 0.0, 0);
-    head.add(cup);
-    head.add(new THREE.Mesh(micBoomGeo, darkMetalMat));
+    // 3. Head Gear on Head Bone (Hard Hat + Headlamp + Safety Visor OR NOC Comms Headset)
+    const headCenterY = (162.5 - 151.0) * S;
+    const headCenterZ = 2.2 * S;
 
-    // Articulated Tapered Arms
-    const shoulderX = isFemale ? 0.39 : 0.46;
-    const makeArm = (side: -1 | 1) => {
-      const shoulder = new THREE.Group();
-      shoulder.position.set(side * shoulderX, 0.87, 0);
-      torso.add(shoulder);
+    if (opts.withHiVisVest) {
+      // Sculpted Kouzu Technician Safety Hard Hat with Front LED Headlamp
+      const hatGroup = new THREE.Group();
+      hatGroup.position.set(0, headCenterY + 0.07, headCenterZ);
+      const hatMat = opts.variantIdx % 2 === 0 ? hardHatWhiteMat : hardHatAmberMat;
+      const dome = new THREE.Mesh(hardHatDomeGeo, hatMat);
+      dome.castShadow = !isSoftwareGl;
+      hatGroup.add(dome);
+      const brim = new THREE.Mesh(hardHatBrimGeo, hatMat);
+      brim.position.set(0, -0.02, 0.06);
+      hatGroup.add(brim);
+      const ridge = new THREE.Mesh(hardHatRidgeGeo, hatMat);
+      ridge.position.set(0, 0.23, 0.0);
+      hatGroup.add(ridge);
 
-      shoulder.add(new THREE.Mesh(shoulderCapGeo, topMat));
-      const uArm = new THREE.Mesh(upperArmGeo, topMat);
-      uArm.castShadow = !isSoftwareGl;
-      shoulder.add(uArm);
+      const lamp = new THREE.Mesh(headlampBodyGeo, darkMetalMat);
+      lamp.position.set(0, 0.06, 0.27);
+      hatGroup.add(lamp);
+      const lens = new THREE.Mesh(headlampLensGeo, headlampGlowMat);
+      lens.position.set(0, 0.06, 0.302);
+      hatGroup.add(lens);
+      sk.head.add(hatGroup);
 
-      const elbow = new THREE.Group();
-      elbow.position.set(0, -0.56, 0);
-      shoulder.add(elbow);
+      // Protective Tech Safety Eyewear
+      const visor = new THREE.Mesh(techVisorGlassGeo, visorTintMat);
+      visor.position.set(0, headCenterY - 0.02, headCenterZ + 0.03);
+      sk.head.add(visor);
+    } else {
+      // NOC Operations Over-Head Comms Headset + Mic Boom
+      const headsetGroup = new THREE.Group();
+      headsetGroup.position.set(0, headCenterY, headCenterZ);
+      const band = new THREE.Mesh(headsetBandGeo, darkMetalMat);
+      band.position.set(0, 0.04, 0);
+      headsetGroup.add(band);
+      for (const side of [-1, 1]) {
+        const cup = new THREE.Mesh(headsetCupGeo, darkMetalMat);
+        cup.rotation.z = Math.PI / 2;
+        cup.position.set(side * 0.215, -0.01, 0.02);
+        headsetGroup.add(cup);
+      }
+      headsetGroup.add(new THREE.Mesh(micBoomGeo, darkMetalMat));
+      sk.head.add(headsetGroup);
 
-      elbow.add(new THREE.Mesh(elbowJointGeo, withHiVisVest ? topMat : skinMat));
-      const fArm = new THREE.Mesh(forearmGeo, withHiVisVest ? topMat : skinMat);
-      elbow.add(fArm);
+      if (opts.variantIdx % 2 === 0) {
+        const visor = new THREE.Mesh(techVisorGlassGeo, visorTintMat);
+        visor.position.set(0, headCenterY - 0.02, headCenterZ + 0.03);
+        sk.head.add(visor);
+      }
+    }
 
-      const hand = new THREE.Mesh(handSculptGeo, skinMat);
-      hand.position.y = -0.56;
-      elbow.add(hand);
-
-      return { shoulder, elbow, hand };
-    };
-
-    const leftArm = makeArm(-1);
-    const rightArm = makeArm(1);
-
-    // Rugged Curved Tablet & Precision Diagnostic Laser Scanner for Floor Engineers
-    let scanBeam: THREE.Mesh | undefined;
-    let scanBeamMat: THREE.MeshBasicMaterial | undefined;
-    if (withTools) {
+    // 4. Handheld Diagnostic Tablet & Laser Rack Scanner on Roaming Technicians' Hands
+    if (opts.withTools) {
+      // Left hand offset relative to elbowL (-38, 121, 1.5) -> hand (~-58, 105, 19)
+      const handLPos = new THREE.Vector3(-20.0 * S, -16.0 * S, 17.5 * S);
       const tablet = new THREE.Group();
-      tablet.position.set(0.06, -0.54, 0.16);
-      tablet.rotation.x = -0.82;
-      tablet.rotation.y = 0.22;
+      tablet.position.copy(handLPos);
+      tablet.rotation.set(-0.55, 0.38, -0.45);
       tablet.add(new THREE.Mesh(tabletHullGeo, darkMetalMat));
       const tScr = new THREE.Mesh(tabletScreenGeo, tabletGlowMat);
       tScr.position.z = 0.022;
       tablet.add(tScr);
-      leftArm.elbow.add(tablet);
+      sk.elbowL.add(tablet);
 
+      // Right hand offset relative to elbowR (+38, 121, 1.5) -> hand (~+58, 105, 19)
+      const handRPos = new THREE.Vector3(20.0 * S, -16.0 * S, 17.5 * S);
       const scannerGroup = new THREE.Group();
-      scannerGroup.position.set(0, -0.55, 0.14);
+      scannerGroup.position.copy(handRPos);
+      scannerGroup.rotation.set(0.1, -0.25, 0.65);
       const barrel = new THREE.Mesh(scannerBarrelGeo, darkMetalMat);
       barrel.rotation.x = Math.PI / 2;
       barrel.position.z = 0.08;
@@ -662,9 +822,8 @@ export function buildServerCrewAndRobots(
       grip.position.set(0, -0.08, -0.02);
       grip.rotation.x = -0.25;
       scannerGroup.add(grip);
-      rightArm.elbow.add(scannerGroup);
 
-      scanBeamMat = trackMat(
+      const scanBeamMat = trackMat(
         new THREE.MeshBasicMaterial({
           color: 0x38bdf8,
           transparent: true,
@@ -674,96 +833,82 @@ export function buildServerCrewAndRobots(
           side: THREE.DoubleSide,
         })
       );
-      scanBeam = new THREE.Mesh(techBeamGeo, scanBeamMat);
+      const scanBeam = new THREE.Mesh(techBeamGeo, scanBeamMat);
       scanBeam.rotation.x = -Math.PI / 2;
-      scanBeam.position.set(0, -0.55, 1.46);
-      rightArm.elbow.add(scanBeam);
+      scanBeam.position.set(0, 0, 1.38);
+      scannerGroup.add(scanBeam);
+      sk.elbowR.add(scannerGroup);
+
+      parts.scanBeam = scanBeam;
+      parts.scanBeamMat = scanBeamMat;
     }
 
-    // Articulated Tapered Legs + Sculpted Work Sneakers
-    const makeLeg = (side: -1 | 1) => {
-      const hip = new THREE.Group();
-      hip.position.set(side * 0.185, -0.08, 0);
-      pelvis.add(hip);
+    // Bind real skeleton bones onto the actor slot
+    parts.pelvis = sk.pelvis;
+    parts.torso = sk.torso;
+    parts.head = sk.head;
+    parts.shoulderL = sk.shoulderL;
+    parts.elbowL = sk.elbowL;
+    parts.shoulderR = sk.shoulderR;
+    parts.elbowR = sk.elbowR;
+    parts.hipL = sk.hipL;
+    parts.kneeL = sk.kneeL;
+    parts.hipR = sk.hipR;
+    parts.kneeR = sk.kneeR;
+    parts.pelvisBaseY = PLY_PELVIS_Y;
+    parts.ready = true;
 
-      const thigh = new THREE.Mesh(thighGeo, pantsMat);
-      thigh.castShadow = !isSoftwareGl;
-      hip.add(thigh);
+    // Apply immediate seated pose for NOC desk technicians
+    if (opts.isSeated) {
+      parts.pelvis.position.set(0, 1.18, -0.08);
+      parts.torso.rotation.x = 0.08;
 
-      const knee = new THREE.Group();
-      knee.position.set(0, -0.87, 0);
-      hip.add(knee);
+      parts.hipL.rotation.set(-1.46, 0.06, 0);
+      parts.kneeL.rotation.set(1.46, 0, 0);
+      parts.hipR.rotation.set(-1.46, -0.06, 0);
+      parts.kneeR.rotation.set(1.46, 0, 0);
 
-      knee.add(new THREE.Mesh(kneeJointGeo, pantsMat));
-      const shin = new THREE.Mesh(shinGeo, pantsMat);
-      shin.castShadow = !isSoftwareGl;
-      knee.add(shin);
+      parts.shoulderL.rotation.set(-0.56, 0.08, 0.72);
+      parts.elbowL.rotation.set(-0.56, 0.16, 0.12);
+      parts.shoulderR.rotation.set(-0.56, -0.08, -0.72);
+      parts.elbowR.rotation.set(-0.56, -0.16, -0.12);
+    }
+  };
 
-      const footGroup = new THREE.Group();
-      footGroup.position.set(0, -0.88, 0.1);
-      const sole = new THREE.Mesh(shoeSoleGeo, shoeSoleMat);
-      sole.position.y = -0.03;
-      footGroup.add(sole);
-      const upper = new THREE.Mesh(shoeUpperGeo, shoeMat);
-      upper.position.set(0, 0.0, 0.01);
-      footGroup.add(upper);
-      knee.add(footGroup);
+  // Helper: create an actor slot container with contact shadow immediately (populated once PLY loads)
+  const createHumanActorSlot = (): ArticulatedHumanParts => {
+    const root = new THREE.Group();
+    const shadow = new THREE.Mesh(humanShadowGeo, shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.018;
+    root.add(shadow);
 
-      return { hip, knee };
-    };
-
-    const leftLeg = makeLeg(-1);
-    const rightLeg = makeLeg(1);
-
+    const dummy = new THREE.Object3D();
     return {
       root,
-      pelvis,
-      torso,
-      head,
-      shoulderL: leftArm.shoulder,
-      elbowL: leftArm.elbow,
-      shoulderR: rightArm.shoulder,
-      elbowR: rightArm.elbow,
-      hipL: leftLeg.hip,
-      kneeL: leftLeg.knee,
-      hipR: rightLeg.hip,
-      kneeR: rightLeg.knee,
-      scanBeam,
-      scanBeamMat,
+      pelvis: dummy,
+      torso: dummy,
+      head: dummy,
+      shoulderL: dummy,
+      elbowL: dummy,
+      shoulderR: dummy,
+      elbowR: dummy,
+      hipL: dummy,
+      kneeL: dummy,
+      hipR: dummy,
+      kneeR: dummy,
+      pelvisBaseY: PLY_PELVIS_Y,
+      ready: false,
     };
   };
 
   // ============================================================================
-  // 2. SPAWN 6 TOWER-SCALE SEATED NOC OPERATORS (3 WOMEN + 3 MEN AT THE 6 DESKS!)
+  // 2. SPAWN 6 TOWER-SCALE SEATED NOC TECHNICIANS (3 WOMEN + 3 MEN AT THE 6 DESKS!)
   // ============================================================================
   const seatedOperators: SeatedOperatorActor[] = seatAnchors.map((anchor, idx) => {
-    const parts = buildHumanActor({
-      gender: anchor.gender,
-      variantIdx: idx,
-      withHiVisVest: false,
-      withTools: false,
-    });
-
+    const parts = createHumanActorSlot();
     parts.root.position.copy(anchor.position);
     parts.root.rotation.y = anchor.facingY;
-
-    // Ergonomic Seated Pose aligned to the 0.94m chair seat & 1.56m crescent desktop!
-    parts.pelvis.position.set(0, 1.15, -0.06);
-    parts.torso.rotation.x = 0.08;
-
-    parts.hipL.rotation.x = -Math.PI * 0.48;
-    parts.hipL.rotation.y = 0.08;
-    parts.kneeL.rotation.x = Math.PI * 0.48;
-
-    parts.hipR.rotation.x = -Math.PI * 0.48;
-    parts.hipR.rotation.y = -0.08;
-    parts.kneeR.rotation.x = Math.PI * 0.48;
-
-    parts.shoulderL.rotation.set(-0.56, 0.14, 0.08);
-    parts.elbowL.rotation.set(-1.02, 0.0, 0.0);
-    parts.shoulderR.rotation.set(-0.56, -0.14, -0.08);
-    parts.elbowR.rotation.set(-1.02, 0.0, 0.0);
-
     group.add(parts.root);
     return {
       parts,
@@ -773,7 +918,7 @@ export function buildServerCrewAndRobots(
   });
 
   // ============================================================================
-  // 3. SPAWN 4 TOWER-SCALE ROAMING MAINTENANCE ENGINEERS (2 WOMEN + 2 MEN)
+  // 3. SPAWN 4 TOWER-SCALE ROAMING MAINTENANCE TECHNICIANS (2 WOMEN + 2 MEN)
   // ============================================================================
   const roamingEngineers: RoamingEngineerActor[] = [];
   const roamingSpecs: Array<{ gender: 'male' | 'female'; startFrac: number; laneOffset: number }> = [
@@ -784,12 +929,7 @@ export function buildServerCrewAndRobots(
   ];
 
   roamingSpecs.forEach((spec, idx) => {
-    const parts = buildHumanActor({
-      gender: spec.gender,
-      variantIdx: idx + 6,
-      withHiVisVest: true,
-      withTools: true,
-    });
+    const parts = createHumanActorSlot();
     const initAngle = spec.startFrac * Math.PI * 2;
     const walkR = ringRadius + spec.laneOffset;
     parts.root.position.set(Math.cos(initAngle) * walkR, 0, Math.sin(initAngle) * walkR);
@@ -812,6 +952,45 @@ export function buildServerCrewAndRobots(
       speed: 0.17 + idx * 0.012,
     });
   });
+
+  // Load /models/sloyd-human.ply once asynchronously & populate all 10 technician slots!
+  let disposed = false;
+  const plyLoader = new PLYLoader();
+  plyLoader.load(
+    '/models/sloyd-human.ply',
+    (rawGeo) => {
+      if (disposed) {
+        rawGeo.dispose();
+        return;
+      }
+      const skinnedBase = trackGeo(prepareSkinnedPlyBase(rawGeo));
+
+      seatedOperators.forEach((op, idx) => {
+        const anchor = seatAnchors[idx];
+        attachPlyTechnicianToSlot(op.parts, skinnedBase, {
+          gender: anchor.gender,
+          variantIdx: idx,
+          withHiVisVest: false,
+          withTools: false,
+          isSeated: true,
+        });
+      });
+
+      roamingEngineers.forEach((eng, idx) => {
+        attachPlyTechnicianToSlot(eng.parts, skinnedBase, {
+          gender: eng.gender,
+          variantIdx: idx + 6,
+          withHiVisVest: true,
+          withTools: true,
+          isSeated: false,
+        });
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('Failed to load sloyd-human.ply technician model:', err);
+    }
+  );
 
   // ============================================================================
   // 4. SPAWN 4 TOWER-SCALE PRECISION SCULPTED MAINTENANCE ROBOTS (~3.9–4.8 TALL!)
@@ -1249,36 +1428,53 @@ export function buildServerCrewAndRobots(
     coreLoad: number,
     spikeActive: boolean
   ) => {
-    // 1. Animate 6 Seated NOC Operators
+    // 1. Animate 6 Seated NOC Technicians (sloyd-human.ply skinned skeletons!)
     for (let i = 0; i < seatedOperators.length; i++) {
       const op = seatedOperators[i];
-      const t = elapsed + op.phase;
       const p = op.parts;
+      if (!p.ready) continue;
+      const t = elapsed + op.phase;
       const urgency = spikeActive ? 1.55 : 1.0;
 
       p.torso.rotation.x = 0.08 + Math.sin(t * 1.4) * 0.025 + (spikeActive ? 0.05 : 0);
       p.torso.rotation.y = Math.sin(t * 0.42) * 0.065;
 
-      const glanceYaw = Math.sin(t * 0.68) * 0.3 + Math.sin(t * 0.23) * 0.12;
-      const glancePitch = -0.05 + Math.max(0, Math.sin(t * 0.35 - 0.8)) * -0.24;
+      const glanceYaw = Math.sin(t * 0.68) * 0.28 + Math.sin(t * 0.23) * 0.12;
+      const glancePitch = -0.05 + Math.max(0, Math.sin(t * 0.35 - 0.8)) * -0.22;
       p.head.rotation.y = glanceYaw;
       p.head.rotation.x = glancePitch;
 
       const typingBurst = Math.sin(t * 0.8) > -0.35 ? 1 : 0.25;
-      p.elbowL.rotation.x = -1.04 + Math.sin(t * 9.5 * urgency) * 0.07 * typingBurst;
-      p.shoulderL.rotation.x = -0.56 + Math.cos(t * 4.7 * urgency) * 0.028 * typingBurst;
+      p.shoulderL.rotation.set(
+        -0.56 + Math.cos(t * 4.7 * urgency) * 0.026 * typingBurst,
+        0.08,
+        0.72
+      );
+      p.elbowL.rotation.set(
+        -0.56 + Math.sin(t * 9.5 * urgency) * 0.065 * typingBurst,
+        0.16,
+        0.12
+      );
 
       const usingMouse = Math.sin(t * 0.55) > 0.3;
       if (usingMouse) {
-        p.shoulderR.rotation.y = -0.26 + Math.sin(t * 2.6) * 0.065;
-        p.elbowR.rotation.x = -0.96 + Math.cos(t * 2.1) * 0.035;
+        p.shoulderR.rotation.set(-0.54, -0.18 + Math.sin(t * 2.6) * 0.06, -0.7);
+        p.elbowR.rotation.set(-0.48 + Math.cos(t * 2.1) * 0.035, -0.16, -0.12);
       } else {
-        p.shoulderR.rotation.y = -0.14;
-        p.elbowR.rotation.x = -1.04 + Math.cos(t * 10.2 * urgency) * 0.07 * typingBurst;
+        p.shoulderR.rotation.set(
+          -0.56 + Math.sin(t * 4.9 * urgency) * 0.026 * typingBurst,
+          -0.08,
+          -0.72
+        );
+        p.elbowR.rotation.set(
+          -0.56 + Math.cos(t * 10.2 * urgency) * 0.065 * typingBurst,
+          -0.16,
+          -0.12
+        );
       }
     }
 
-    // 2. Animate 4 Roaming Maintenance Engineers
+    // 2. Animate 4 Roaming Maintenance Technicians (sloyd-human.ply skinned skeletons!)
     const techOccupied = new Set<number>();
     for (let i = 0; i < roamingEngineers.length; i++) {
       techOccupied.add(roamingEngineers[i].targetNodeIdx);
@@ -1287,6 +1483,7 @@ export function buildServerCrewAndRobots(
     for (let i = 0; i < roamingEngineers.length; i++) {
       const eng = roamingEngineers[i];
       const p = eng.parts;
+      if (!p.ready) continue;
       const walkR = ringRadius + eng.laneOffset;
 
       if (eng.state === 'walking') {
@@ -1309,20 +1506,21 @@ export function buildServerCrewAndRobots(
         const liftL = Math.max(0, -Math.cos(eng.walkCycle));
         const liftR = Math.max(0, Math.cos(eng.walkCycle));
 
-        p.pelvis.position.y = 1.92 + Math.abs(Math.cos(eng.walkCycle)) * 0.065;
+        p.pelvis.position.y = p.pelvisBaseY + Math.abs(Math.cos(eng.walkCycle)) * 0.055;
         p.torso.rotation.x = 0.05;
-        p.torso.rotation.y = -stride * 0.095;
+        p.torso.rotation.y = -stride * 0.085;
         p.head.rotation.set(0, stride * 0.06, 0);
 
-        p.hipL.rotation.x = stride * 0.48;
-        p.kneeL.rotation.x = liftL * 0.62;
-        p.hipR.rotation.x = -stride * 0.48;
-        p.kneeR.rotation.x = liftR * 0.62;
+        p.hipL.rotation.x = stride * 0.44;
+        p.kneeL.rotation.x = liftL * 0.58;
+        p.hipR.rotation.x = -stride * 0.44;
+        p.kneeR.rotation.x = liftR * 0.58;
 
-        p.shoulderL.rotation.set(-0.48, 0.18, 0.06);
-        p.elbowL.rotation.set(-0.92, 0, 0);
-        p.shoulderR.rotation.set(stride * 0.42, -0.05, -0.06);
-        p.elbowR.rotation.set(-0.32 - Math.max(0, -stride) * 0.25, 0, 0);
+        // Left arm holds tablet steadily; right arm swings naturally at side (z = ±0.74 brings A-pose arms down!)
+        p.shoulderL.rotation.set(-0.46, 0.14, 0.66);
+        p.elbowL.rotation.set(-0.44, 0.22, 0.1);
+        p.shoulderR.rotation.set(stride * 0.34, -0.04, -0.74);
+        p.elbowR.rotation.set(-0.18 - Math.max(0, -stride) * 0.18, 0, -0.05);
 
         if (p.scanBeamMat) {
           p.scanBeamMat.opacity = THREE.MathUtils.damp(p.scanBeamMat.opacity, 0, 10, dt);
@@ -1342,33 +1540,33 @@ export function buildServerCrewAndRobots(
         p.root.rotation.y = eng.facingY;
 
         const t = elapsed + i * 2.1;
-        const crouchAmt = Math.max(0, Math.sin(t * 0.55)) * 0.15;
+        const crouchAmt = Math.max(0, Math.sin(t * 0.55)) * 0.14;
         p.pelvis.position.y = THREE.MathUtils.damp(
           p.pelvis.position.y,
-          1.92 - crouchAmt * 0.9,
+          p.pelvisBaseY - crouchAmt * 0.85,
           8,
           dt
         );
         p.hipL.rotation.x = THREE.MathUtils.damp(p.hipL.rotation.x, -crouchAmt, 8, dt);
-        p.kneeL.rotation.x = THREE.MathUtils.damp(p.kneeL.rotation.x, crouchAmt * 2.0, 8, dt);
+        p.kneeL.rotation.x = THREE.MathUtils.damp(p.kneeL.rotation.x, crouchAmt * 1.9, 8, dt);
         p.hipR.rotation.x = THREE.MathUtils.damp(p.hipR.rotation.x, -crouchAmt * 0.85, 8, dt);
-        p.kneeR.rotation.x = THREE.MathUtils.damp(p.kneeR.rotation.x, crouchAmt * 1.7, 8, dt);
+        p.kneeR.rotation.x = THREE.MathUtils.damp(p.kneeR.rotation.x, crouchAmt * 1.6, 8, dt);
 
-        p.torso.rotation.x = 0.08 + crouchAmt * 0.38;
+        p.torso.rotation.x = 0.08 + crouchAmt * 0.34;
         p.torso.rotation.y = Math.sin(t * 0.8) * 0.07;
 
-        p.head.rotation.y = Math.sin(t * 1.15) * 0.24;
-        p.head.rotation.x = -0.08 + Math.sin(t * 0.85) * 0.16;
+        p.head.rotation.y = Math.sin(t * 1.15) * 0.22;
+        p.head.rotation.x = -0.08 + Math.sin(t * 0.85) * 0.14;
 
-        p.shoulderL.rotation.set(-0.68, 0.24, 0.08);
-        p.elbowL.rotation.set(-1.14, 0, 0);
+        p.shoulderL.rotation.set(-0.58, 0.18, 0.64);
+        p.elbowL.rotation.set(-0.56, 0.24, 0.12);
 
         p.shoulderR.rotation.set(
-          -1.02 + Math.sin(t * 1.9) * 0.24,
-          -0.12 + Math.cos(t * 1.3) * 0.14,
-          -0.06
+          -0.88 + Math.sin(t * 1.9) * 0.2,
+          -0.1 + Math.cos(t * 1.3) * 0.12,
+          -0.68
         );
-        p.elbowR.rotation.set(-0.46 + Math.sin(t * 2.8) * 0.14, 0, 0);
+        p.elbowR.rotation.set(-0.26 + Math.sin(t * 2.8) * 0.12, -0.1, -0.06);
 
         if (p.scanBeamMat) {
           const targetNode = nodes[eng.targetNodeIdx];
@@ -1527,6 +1725,7 @@ export function buildServerCrewAndRobots(
     }));
 
   const dispose = () => {
+    disposed = true;
     geos.forEach((g) => g.dispose());
     mats.forEach((m) => m.dispose());
   };

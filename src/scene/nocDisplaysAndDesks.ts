@@ -28,10 +28,14 @@ export interface NocDisplaysAndDesksRig {
     summary: RouterSummary,
     nodes: ServerNodeState[],
     logs: RequestLogEntry[],
-    robotStatuses: Array<{ code: string; task: string; target: string; battery: number }>
+    robotStatuses: Array<{ code: string; task: string; target: string; battery: number }>,
+    fanRgbOn: boolean
   ) => void;
   dispose: () => void;
 }
+
+const _pcFanRgbColor = new THREE.Color();
+const _pcFanOffColor = new THREE.Color(0x222832);
 
 interface LiveCanvasScreen {
   canvas: HTMLCanvasElement;
@@ -992,10 +996,22 @@ export function buildNocDisplaysAndDesks(
   ]);
   const monArmTubeGeo = trackGeo(new THREE.TubeGeometry(monCrossbarCurve, 20, 0.045, 8, false));
 
-  // Sculpted Full-Tower Liquid-Cooled Workstation PC with Glowing Triple Fans
+  // Sculpted Full-Tower Liquid-Cooled Workstation PC with Glowing Triple RGB Fans
   const pcChassisGeo = trackGeo(createRoundedPanelGeometry(0.62, 1.24, 1.15, 0.09, 0.025));
   const pcGlassGeo = trackGeo(new THREE.PlaneGeometry(0.95, 1.0));
-  const pcFanRingGeo = trackGeo(new THREE.TorusGeometry(0.15, 0.024, 8, 20));
+  const pcFanRingGeo = trackGeo(new THREE.TorusGeometry(0.15, 0.028, 8, 20));
+  const pcFanHubGeo = trackGeo(new THREE.TorusGeometry(0.052, 0.015, 6, 14));
+  const pcFanRgbMats = [0, 1, 2].map(() =>
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 1.8,
+        roughness: 0.18,
+        metalness: 0.12,
+      })
+    )
+  );
 
   // Mechanical Keyboard, Ergonomic Sculpted Mouse, Thermal Coffee Tumbler
   const kbBodyGeo = trackGeo(createRoundedPanelGeometry(0.94, 0.34, 0.055, 0.04, 0.012));
@@ -1114,11 +1130,17 @@ export function buildNocDisplaysAndDesks(
     glassPanel.position.x = -0.315;
     pcGroup.add(glassPanel);
 
-    const fanMat = matShift % 2 === 0 ? accentLedCyan : accentLedEmerald;
-    for (const fy of [-0.32, 0.0, 0.32]) {
-      const fanRing = new THREE.Mesh(pcFanRingGeo, fanMat);
+    const fanYs = [-0.32, 0.0, 0.32];
+    for (let fi = 0; fi < fanYs.length; fi++) {
+      const fy = fanYs[fi];
+      const fMat = pcFanRgbMats[(fi + matShift) % 3];
+      const fanRing = new THREE.Mesh(pcFanRingGeo, fMat);
       fanRing.position.set(-0.18, fy, -0.52);
       pcGroup.add(fanRing);
+
+      const fanHub = new THREE.Mesh(pcFanHubGeo, fMat);
+      fanHub.position.set(-0.18, fy, -0.52);
+      pcGroup.add(fanHub);
     }
     station.add(pcGroup);
 
@@ -1245,13 +1267,34 @@ export function buildNocDisplaysAndDesks(
   let staggerIdx = 0;
 
   const update = (
-    _dt: number,
+    dt: number,
     elapsed: number,
     summary: RouterSummary,
     nodes: ServerNodeState[],
     logs: RequestLogEntry[],
-    robotStatuses: Array<{ code: string; task: string; target: string; battery: number }>
+    robotStatuses: Array<{ code: string; task: string; target: string; battery: number }>,
+    fanRgbOn: boolean
   ) => {
+    // Smooth 60fps RGB spectrum animation across all 18 workstation PC tower fans (zero extra draw calls!)
+    const targetPcFanEmissive = fanRgbOn ? 1.85 : 0.0;
+    for (let fi = 0; fi < pcFanRgbMats.length; fi++) {
+      const m = pcFanRgbMats[fi];
+      if (fanRgbOn) {
+        _pcFanRgbColor.setHSL((elapsed * 0.22 + fi * 0.33) % 1, 0.94, 0.56);
+        m.color.lerp(_pcFanRgbColor, Math.min(1, dt * 10));
+        m.emissive.lerp(_pcFanRgbColor, Math.min(1, dt * 10));
+      } else {
+        m.color.lerp(_pcFanOffColor, Math.min(1, dt * 10));
+        m.emissive.lerp(_pcFanOffColor, Math.min(1, dt * 10));
+      }
+      m.emissiveIntensity = THREE.MathUtils.damp(
+        m.emissiveIntensity,
+        targetPcFanEmissive,
+        9,
+        dt
+      );
+    }
+
     if (lastWallTick < 0) {
       lastWallTick = elapsed;
       drawWallTopology(wallScreens[0], summary, nodes, elapsed);

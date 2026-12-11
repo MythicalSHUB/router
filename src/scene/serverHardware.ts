@@ -43,7 +43,8 @@ export interface MainServerRig {
     coreLoad: number,
     spikeIntensity: number,
     isHovered: boolean,
-    isSelected: boolean
+    isSelected: boolean,
+    fanRgbOn: boolean
   ) => void;
   updateScreen: (
     summary: RouterSummary,
@@ -73,7 +74,8 @@ export interface ServerNodeRackRig {
     elapsed: number,
     state: ServerNodeState,
     isHovered: boolean,
-    isSelected: boolean
+    isSelected: boolean,
+    fanRgbOn: boolean
   ) => void;
   updateScreen: (state: ServerNodeState, recentLogs: RequestLogEntry[]) => void;
   dispose: () => void;
@@ -81,6 +83,8 @@ export interface ServerNodeRackRig {
 
 const _tmpColor = new THREE.Color();
 const _rgbTarget = new THREE.Color();
+const _fanRgbColor = new THREE.Color();
+const _fanOffColor = new THREE.Color(0x222832);
 
 /**
  * Builds a precision industrial RGB cooling fan unit with protective wire grille,
@@ -120,23 +124,23 @@ function buildRgbHardwareFan(
   }
   assembly.add(shroudRim);
 
-  // Load-Reactive RGB LED Halo Ring
+  // Vivid Dual-Zone RGB LED Halo Ring (outer shroud halo + inner rotor hub ring)
   const rgbRingMat = new THREE.MeshStandardMaterial({
-    color: 0x10b981,
-    emissive: 0x10b981,
-    emissiveIntensity: 1.75,
-    roughness: 0.18,
-    metalness: 0.12,
+    color: 0x38bdf8,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 1.85,
+    roughness: 0.16,
+    metalness: 0.1,
   });
   const rgbRing = new THREE.Mesh(
-    new THREE.TorusGeometry(radius * 0.94, radius * 0.044, 8, 32),
+    new THREE.TorusGeometry(radius * 0.93, radius * 0.058, 8, 32),
     rgbRingMat
   );
   if (axis === 'y') {
     rgbRing.rotation.x = Math.PI / 2;
-    rgbRing.position.y = shroudDepth * 0.32;
+    rgbRing.position.y = shroudDepth * 0.34;
   } else {
-    rgbRing.position.z = shroudDepth * 0.32;
+    rgbRing.position.z = shroudDepth * 0.34;
   }
   assembly.add(rgbRing);
 
@@ -178,14 +182,14 @@ function buildRgbHardwareFan(
   rotor.add(hub);
 
   const hubCap = new THREE.Mesh(
-    new THREE.TorusGeometry(radius * 0.16, radius * 0.024, 6, 16),
+    new THREE.TorusGeometry(radius * 0.19, radius * 0.034, 6, 18),
     rgbRingMat
   );
   if (axis === 'y') {
     hubCap.rotation.x = Math.PI / 2;
-    hubCap.position.y = radius * 0.11;
+    hubCap.position.y = radius * 0.115;
   } else {
-    hubCap.position.z = radius * 0.11;
+    hubCap.position.z = radius * 0.115;
   }
   rotor.add(hubCap);
 
@@ -1343,7 +1347,8 @@ export function buildMainServerMonolith(
     coreLoad: number,
     spikeIntensity: number,
     isHovered: boolean,
-    isSelected: boolean
+    isSelected: boolean,
+    fanRgbOn: boolean
   ) => {
     const loadNorm = coreLoad / 100;
 
@@ -1356,10 +1361,11 @@ export function buildMainServerMonolith(
     gimbal2.rotation.y -= dt * 0.5;
     coreParticles.rotation.y += dt * (0.85 + loadNorm * 1.4);
 
-    const effectiveLoad = Math.min(100, coreLoad + spikeIntensity * 28);
-    computeLoadRgbColor(effectiveLoad, true, _rgbTarget);
-
     const targetFanRpm = 5.2 + loadNorm * 11.5 + spikeIntensity * 4.5;
+    const rgbSpeed = 0.16 + loadNorm * 0.14 + spikeIntensity * 0.18;
+    const targetRgbEmissive = fanRgbOn
+      ? 1.7 + loadNorm * 0.55 + spikeIntensity * 0.55
+      : 0.0;
     for (let i = 0; i < inertialFans.length; i++) {
       const f = inertialFans[i];
       const desired = targetFanRpm * f.speedScale;
@@ -1369,9 +1375,20 @@ export function buildMainServerMonolith(
       } else {
         f.rotor.rotation.z += dt * f.currentSpeed * f.dir;
       }
-      f.rgbRingMat.color.lerp(_rgbTarget, Math.min(1, dt * 6));
-      f.rgbRingMat.emissive.lerp(_rgbTarget, Math.min(1, dt * 6));
-      f.rgbRingMat.emissiveIntensity = 1.25 + loadNorm * 0.55 + spikeIntensity * 0.5;
+      if (fanRgbOn) {
+        _fanRgbColor.setHSL((elapsed * rgbSpeed + i * 0.18) % 1, 0.94, 0.56);
+        f.rgbRingMat.color.lerp(_fanRgbColor, Math.min(1, dt * 8));
+        f.rgbRingMat.emissive.lerp(_fanRgbColor, Math.min(1, dt * 8));
+      } else {
+        f.rgbRingMat.color.lerp(_fanOffColor, Math.min(1, dt * 10));
+        f.rgbRingMat.emissive.lerp(_fanOffColor, Math.min(1, dt * 10));
+      }
+      f.rgbRingMat.emissiveIntensity = THREE.MathUtils.damp(
+        f.rgbRingMat.emissiveIntensity,
+        targetRgbEmissive,
+        9,
+        dt
+      );
     }
 
     if (spikeIntensity > 0.25) {
@@ -2086,12 +2103,15 @@ export function buildServerNodeRack(
     dispose: () => {
       nodeScreen.texture.dispose();
     },
-    update: (dt, elapsed, state, isHovered, isSelected) => {
+    update: (dt, elapsed, state, isHovered, isSelected, fanRgbOn) => {
       rig.pulseBoost = Math.max(0, rig.pulseBoost - dt * 2.6);
 
       computeLoadRgbColor(state.load, state.online, _rgbTarget);
       const targetRpm = !state.online ? 0.0 : 5.0 + (state.load / 100) * 12.5;
       const inertiaRate = !state.online ? 0.9 : 2.5;
+      const rgbActive = fanRgbOn && state.online;
+      const rgbSpeed = 0.16 + (state.load / 100) * 0.14;
+      const targetFanEmissive = rgbActive ? 1.75 + (state.load / 100) * 0.75 : 0.0;
 
       for (let f = 0; f < inertialFans.length; f++) {
         const fan = inertialFans[f];
@@ -2102,12 +2122,22 @@ export function buildServerNodeRack(
           dt
         );
         fan.rotor.rotation.z += dt * fan.currentSpeed * fan.dir;
-        fan.rgbRingMat.color.lerp(_rgbTarget, Math.min(1, dt * 7));
-        fan.rgbRingMat.emissive.lerp(_rgbTarget, Math.min(1, dt * 7));
+        if (rgbActive) {
+          _fanRgbColor.setHSL(
+            (elapsed * rgbSpeed + f * 0.24 + nodeIndex * 0.11) % 1,
+            0.94,
+            0.56
+          );
+          fan.rgbRingMat.color.lerp(_fanRgbColor, Math.min(1, dt * 8));
+          fan.rgbRingMat.emissive.lerp(_fanRgbColor, Math.min(1, dt * 8));
+        } else {
+          fan.rgbRingMat.color.lerp(_fanOffColor, Math.min(1, dt * 10));
+          fan.rgbRingMat.emissive.lerp(_fanOffColor, Math.min(1, dt * 10));
+        }
         fan.rgbRingMat.emissiveIntensity = THREE.MathUtils.damp(
           fan.rgbRingMat.emissiveIntensity,
-          state.online ? 1.4 + (state.load / 100) * 0.85 : 0.04,
-          7,
+          targetFanEmissive,
+          9,
           dt
         );
       }

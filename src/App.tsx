@@ -62,6 +62,7 @@ export default function App() {
     showLabels: false, // Live 3D telemetry LCD screens are mounted directly on every server
     soundEnabled: false,
     roomLightsOn: true, // Balanced room lighting ON by default; toggleable via 3D Wall Switchboard or L key
+    fanRgbOn: true, // Animated RGB lighting on all server, ceiling & PC fans; toggleable via Dock or G key
     audioChannels: {
       fans: true,
       pipes: true,
@@ -252,6 +253,13 @@ export default function App() {
         setDockCollapsed((c) => !c);
       } else if (e.key === 'l' || e.key === 'L') {
         sceneRef.current?.toggleRoomLights(true);
+      } else if (e.key === 'g' || e.key === 'G') {
+        setControls((prev) => {
+          const next = !prev.fanRgbOn;
+          sceneRef.current?.setFanRgb(next);
+          soundRef.current?.playUiClick();
+          return { ...prev, fanRgbOn: next };
+        });
       } else if (e.key === 'r' || e.key === 'R') {
         sceneRef.current?.resetView();
         setSelectedId(null);
@@ -356,6 +364,15 @@ export default function App() {
 
   const handleToggleRoomLights = useCallback(() => {
     sceneRef.current?.toggleRoomLights(true);
+  }, []);
+
+  const handleToggleFanRgb = useCallback(() => {
+    setControls((prev) => {
+      const next = !prev.fanRgbOn;
+      sceneRef.current?.setFanRgb(next);
+      soundRef.current?.playUiClick();
+      return { ...prev, fanRgbOn: next };
+    });
   }, []);
 
   const handleFocusSwitchboard = useCallback(() => {
@@ -498,6 +515,7 @@ export default function App() {
           onToggleCollapse={() => setDockCollapsed((c) => !c)}
           onToggleHandControl={handleToggleHandControl}
           onToggleRoomLights={handleToggleRoomLights}
+          onToggleFanRgb={handleToggleFanRgb}
           onFocusSwitchboard={handleFocusSwitchboard}
           onResetView={handleResetView}
           onReconnect={handleReconnect}
