@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { DbTelemetryEngine } from '../engine/DbTelemetryEngine';
 import { RouterSimulation } from '../engine/RouterSimulation';
 import { SoundEngine } from '../engine/SoundEngine';
 import {
@@ -23,6 +24,18 @@ import {
 } from './bunkerArchitecture';
 import { BunkerTextureSet, createBunkerTextures } from './bunkerTextures';
 import { CablePhysicsSystem } from './CablePhysicsSystem';
+import {
+  DB_VAULT_CEILING_Y,
+  DB_VAULT_END_Z,
+  DB_VAULT_HALF_W,
+  DB_VAULT_OBSTACLES,
+  DatabaseVaultRig,
+  HALLWAY_CEILING_Y,
+  HALLWAY_END_Z,
+  HALLWAY_HALF_W,
+  NORTH_PORTAL_Z,
+  buildDatabaseVault,
+} from './databaseVault';
 import {
   MainServerRig,
   ServerNodeRackRig,
@@ -73,6 +86,123 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+/**
+ * Generates a custom HDR Architectural Data-Hall PMREM reflection environment
+ * with 5200K ceiling linear softboxes, dark structural ceiling ribs, subtle
+ * cyan optical core bounce, and crisp metallic studio fill cards for RTX-like
+ * specular highlights on clearcoat floor tiles, titanium racks, and chrome pipes.
+ */
+function createDataHallEnvironment(
+  renderer: THREE.WebGLRenderer
+): THREE.WebGLRenderTarget {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0c1118);
+
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  // Architectural shell enclosure (dark concrete walls + satin floor bounce)
+  const roomShell = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(36, 18, 36)),
+    trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x161d27,
+        side: THREE.BackSide,
+      })
+    )
+  );
+  roomShell.position.y = 7.5;
+  envScene.add(roomShell);
+
+  // Overhead 5200K linear HDR ceiling softboxes (high HDR radiance > 1.0 for crisp clearcoat reflections)
+  const ceilingStripGeo = trackGeo(new THREE.PlaneGeometry(11.5, 2.2));
+  const ceilingSoftboxMat = trackMat(
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  ceilingSoftboxMat.color.setRGB(3.4, 3.65, 4.1);
+
+  for (let i = 0; i < 4; i++) {
+    const angle = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const strip = new THREE.Mesh(ceilingStripGeo, ceilingSoftboxMat);
+    strip.position.set(Math.cos(angle) * 9.8, 15.8, Math.sin(angle) * 9.8);
+    strip.rotation.x = Math.PI / 2;
+    strip.rotation.z = -angle;
+    envScene.add(strip);
+  }
+
+  // Central skylight halo directly above the Swarm Monolith
+  const coreSkylightMat = trackMat(
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  coreSkylightMat.color.setRGB(2.6, 3.1, 3.8);
+  const coreSkylight = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(2.6, 4.4, 32)),
+    coreSkylightMat
+  );
+  coreSkylight.position.set(0, 15.7, 0);
+  coreSkylight.rotation.x = Math.PI / 2;
+  envScene.add(coreSkylight);
+
+  // Subtle horizontal cyan NOC monitor wall bounce strips (grounds side reflections on server metal)
+  const nocBounceMat = trackMat(
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  nocBounceMat.color.setRGB(0.42, 1.35, 2.05);
+  const nocStripGeo = trackGeo(new THREE.PlaneGeometry(12, 3.6));
+  for (const [x, z, ry] of [
+    [-17.2, 0, Math.PI / 2],
+    [17.2, 0, -Math.PI / 2],
+    [0, 17.2, Math.PI],
+  ] as const) {
+    const panel = new THREE.Mesh(nocStripGeo, nocBounceMat);
+    panel.position.set(x, 5.2, z);
+    panel.rotation.y = ry;
+    envScene.add(panel);
+  }
+
+  // Soft cool-neutral upper wall fill strip for balanced metallic gradients
+  const wallRimMat = trackMat(
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  wallRimMat.color.setRGB(0.85, 0.98, 1.18);
+  const wallRim = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(17.5, 17.5, 1.4, 24, 1, true)),
+    wallRimMat
+  );
+  wallRim.position.y = 12.2;
+  envScene.add(wallRim);
+
+  // Warm-neutral low bounce ring near floor so underside bevels stay sculptural, never flat black
+  const floorBounceMat = trackMat(
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  floorBounceMat.color.setRGB(0.24, 0.28, 0.34);
+  const floorBounce = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(17.5, 24)),
+    floorBounceMat
+  );
+  floorBounce.position.y = -0.8;
+  floorBounce.rotation.x = -Math.PI / 2;
+  envScene.add(floorBounce);
+
+  const envRT = pmrem.fromScene(envScene, 0.028);
+  geos.forEach((g) => g.dispose());
+  mats.forEach((m) => m.dispose());
+  pmrem.dispose();
+  return envRT;
+}
+
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vProj = new THREE.Vector3();
@@ -85,6 +215,12 @@ const _ndc = new THREE.Vector2();
 const _bgColorOn = new THREE.Color(0x161b24);
 const _bgColorOff = new THREE.Color(0x090d14);
 const _bgCurrent = new THREE.Color(0x161b24);
+const _vaultFogOn = new THREE.Color(0xc4cee0);
+const _vaultFogOff = new THREE.Color(0x0b1220);
+const _vaultFogCurrent = new THREE.Color(0xc4cee0);
+const _hemiGroundMain = new THREE.Color(0x202732);
+const _hemiGroundVault = new THREE.Color(0x9aa8bc);
+const _hemiGroundCurrent = new THREE.Color(0x202732);
 
 // Exact 8 outward unit normals of the octagonal server room walls (matches bunkerArchitecture.ts)
 const OCTAGON_WALL_NORMALS: ReadonlyArray<readonly [number, number]> = Array.from(
@@ -144,12 +280,14 @@ function computeLookAngles(
 export class RouterSceneController {
   private container: HTMLElement;
   private sim: RouterSimulation;
+  private dbEngine: DbTelemetryEngine;
   private sound: SoundEngine;
   private callbacks: SceneCallbacks;
   private isSoftwareGl: boolean;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
+  private envRenderTarget: THREE.WebGLRenderTarget;
   private fog: THREE.FogExp2;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
@@ -158,13 +296,14 @@ export class RouterSceneController {
 
   private textures: BunkerTextureSet;
   private bunkerRig: BunkerEnvironmentRig;
+  private dbVaultRig: DatabaseVaultRig;
   private mainServer: MainServerRig;
   private nodeRacks: ServerNodeRackRig[] = [];
   private cablePhysics: CablePhysicsSystem;
   private nocDisplaysRig: NocDisplaysAndDesksRig;
   private crewAndRobotsRig: ServerCrewAndRobotsRig;
 
-  // Glossy Natural 4500K Overhead Data-Hall Lighting Rig + Specular Bay Lights (clean dark mode when OFF!)
+  // High-Efficiency Overhead Data-Hall Lighting Rig (1 crisp shadow map + HDR PMREM specular)
   private hemiLight: THREE.HemisphereLight;
   private overheadDirLight: THREE.DirectionalLight;
   private fillDirLight: THREE.DirectionalLight;
@@ -191,6 +330,7 @@ export class RouterSceneController {
   private lastHoverCheck = 0;
   private lastCableSoundAt = 0;
   private lastScreenUpdate = 0;
+  private rackScreenCursor = 0;
   private hoveredId: string | null = null;
   private externalHoverId: string | null = null;
   private selectedId: string | null = null;
@@ -252,11 +392,13 @@ export class RouterSceneController {
   constructor(
     container: HTMLElement,
     sim: RouterSimulation,
+    dbEngine: DbTelemetryEngine,
     sound: SoundEngine,
     callbacks: SceneCallbacks
   ) {
     this.container = container;
     this.sim = sim;
+    this.dbEngine = dbEngine;
     this.sound = sound;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
@@ -264,18 +406,23 @@ export class RouterSceneController {
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
 
-    // 1. Modern GPU WebGLRenderer with ACES Filmic Tone Mapping & Soft Shadows
+    const isCompactGpu =
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      window.innerWidth < 820;
+
+    // 1. Modern GPU WebGLRenderer with ACES Filmic Tone Mapping & Ultra-Crisp Soft Shadows
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, isCompactGpu ? 1.25 : 1.5)
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -283,19 +430,18 @@ export class RouterSceneController {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene + Restrained Matte-Satin IBL Reflections (zero plastic glare)
+    // 2. Scene + Custom HDR Architectural Data-Hall PMREM Reflections
     this.scene = new THREE.Scene();
     this.scene.background = _bgCurrent.clone();
-    this.fog = new THREE.FogExp2(0x141820, 0.012);
+    this.fog = new THREE.FogExp2(0x141820, 0.0072);
     this.scene.fog = this.fog;
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.34;
-    pmrem.dispose();
+    this.envRenderTarget = createDataHallEnvironment(this.renderer);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.62;
 
-    // 3. First-Person Player (FPP) Default Camera + Room-Locked Orbit Controls
-    this.camera = new THREE.PerspectiveCamera(FPP_BASE_FOV, width / height, 0.14, 140);
+    // 3. First-Person Player (FPP) Default Camera (tight near/far = crisp depth precision across both rooms!)
+    this.camera = new THREE.PerspectiveCamera(FPP_BASE_FOV, width / height, 0.28, 138);
     this.camera.rotation.order = 'YXZ';
     this.fppPos.copy(FPP_SPAWN_POS);
     const spawnLook = computeLookAngles(FPP_SPAWN_POS, FPP_SPAWN_LOOK);
@@ -324,69 +470,72 @@ export class RouterSceneController {
     window.addEventListener('blur', this.onPlayerBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
 
-    // 4. Restrained Natural Overhead Lighting (softer lights-ON, genuinely dark lights-OFF!)
-    this.hemiLight = new THREE.HemisphereLight(0xdce6f2, 0x262c35, 0.56);
+    // 4. High-Efficiency Overhead Data-Hall Lighting Rig (Single Crisp 2K Shadow Map + HDR PMREM Reflections)
+    this.hemiLight = new THREE.HemisphereLight(0xdce8f7, 0x202732, 0.46);
     this.scene.add(this.hemiLight);
 
-    this.overheadDirLight = new THREE.DirectionalLight(0xf2f4f8, 1.12);
-    this.overheadDirLight.position.set(10, BUNKER_CEILING_Y - 0.6, 10);
+    this.overheadDirLight = new THREE.DirectionalLight(0xf6f8fc, 1.25);
+    this.overheadDirLight.position.set(11.5, BUNKER_CEILING_Y - 0.5, 11.0);
     if (!this.isSoftwareGl) {
+      const mainShadowSize = isCompactGpu ? 1024 : 2048;
       this.overheadDirLight.castShadow = true;
-      this.overheadDirLight.shadow.mapSize.set(2048, 2048);
-      const d = 19;
+      this.overheadDirLight.shadow.mapSize.set(mainShadowSize, mainShadowSize);
+      const d = 22.0;
       this.overheadDirLight.shadow.camera.left = -d;
       this.overheadDirLight.shadow.camera.right = d;
       this.overheadDirLight.shadow.camera.top = d;
       this.overheadDirLight.shadow.camera.bottom = -d;
-      this.overheadDirLight.shadow.camera.near = 2;
-      this.overheadDirLight.shadow.camera.far = 48;
-      this.overheadDirLight.shadow.bias = -0.0005;
-      this.overheadDirLight.shadow.normalBias = 0.03;
+      this.overheadDirLight.shadow.camera.near = 1.5;
+      this.overheadDirLight.shadow.camera.far = 40;
+      this.overheadDirLight.shadow.bias = -0.00028;
+      this.overheadDirLight.shadow.normalBias = 0.028;
+      this.overheadDirLight.shadow.radius = 2.0;
     }
     this.scene.add(this.overheadDirLight);
+    this.scene.add(this.overheadDirLight.target);
 
-    this.fillDirLight = new THREE.DirectionalLight(0xc2d4ea, 0.4);
-    this.fillDirLight.position.set(-14, 12, -12);
+    this.fillDirLight = new THREE.DirectionalLight(0xb8d0ee, 0.4);
+    this.fillDirLight.position.set(-14, 11.5, -12.5);
     this.scene.add(this.fillDirLight);
 
     this.keySpotLight = new THREE.SpotLight(
-      0xebf2fc,
-      36,
-      46,
-      Math.PI * 0.44,
-      0.65,
-      1.35
+      0xf0f6ff,
+      38,
+      42,
+      Math.PI * 0.43,
+      0.62,
+      1.4
     );
-    this.keySpotLight.position.set(0, BUNKER_CEILING_Y - 0.9, 0);
-    this.keySpotLight.target.position.set(0, 0.8, 0);
+    this.keySpotLight.position.set(0, BUNKER_CEILING_Y - 0.85, 0);
+    this.keySpotLight.target.position.set(0, 0.6, 0);
+    this.keySpotLight.castShadow = false;
     this.scene.add(this.keySpotLight);
     this.scene.add(this.keySpotLight.target);
 
-    // 4 Restrained Ceiling Bay PointLights (dim soft fill ON, completely off in dark mode)
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const bayLight = new THREE.PointLight(0xe4edf8, 11.5, 22, 1.6);
-      bayLight.position.set(
-        Math.cos(a) * 11.5,
-        BUNKER_CEILING_Y - 2.0,
-        Math.sin(a) * 11.5
-      );
+    // 2 Balanced Diagonal Ceiling Bay PointLights (HDR PMREM cubemap handles softbox specular at zero GPU cost!)
+    for (let i = 0; i < 2; i++) {
+      const a = i * Math.PI + Math.PI / 4;
+      const bx = Math.cos(a) * 11.0;
+      const bz = Math.sin(a) * 11.0;
+
+      const bayLight = new THREE.PointLight(0xe6effa, 12.0, 28, 1.65);
+      bayLight.position.set(bx, BUNKER_CEILING_Y - 2.1, bz);
       this.scene.add(bayLight);
       this.ceilingBayLights.push(bayLight);
     }
 
     // Subtle localized Optical Core glow light
-    this.corePointLight = new THREE.PointLight(0x38bdf8, 4.5, 11, 1.8);
+    this.corePointLight = new THREE.PointLight(0x38bdf8, 5.2, 13, 1.75);
     this.corePointLight.position.set(0, 4.0, 0);
     this.scene.add(this.corePointLight);
 
-    // 5. Generate Procedural Realistic Data-Center PBR Textures
+    // 5. Generate Ultra-Crisp Procedural Data-Center PBR Textures (Full Max Anisotropy + Trilinear Mipmaps)
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createBunkerTextures(maxAniso);
 
     // 6. Build Room Architecture
     const nodeAngles = this.sim.nodes.map((n) => n.angle);
-    this.bunkerRig = buildBunkerArchitecture(this.textures, nodeAngles);
+    this.bunkerRig = buildBunkerArchitecture(this.textures, nodeAngles, this.isSoftwareGl);
     this.scene.add(this.bunkerRig.group);
     this.pickables.push(this.bunkerRig.switchboardHitProxy);
 
@@ -440,6 +589,10 @@ export class RouterSceneController {
     );
     this.scene.add(this.crewAndRobotsRig.group);
 
+    // 7c. Build North Utility Hallway, Inter-Room Fiber/Cooling Mains & Exascale Database Vault
+    this.dbVaultRig = buildDatabaseVault(this.textures, maxAniso, this.isSoftwareGl);
+    this.scene.add(this.dbVaultRig.group);
+
     this.refreshPickables();
 
     // 8. Build Heavy Dual-Layer Fiber-Optic Physics Cables
@@ -477,18 +630,30 @@ export class RouterSceneController {
     this.targetBeamLine.frustumCulled = false;
     this.scene.add(this.targetBeamLine);
 
-    // 10. Subtle Selective Bloom Post-Processing (makes inner fiber-optic cores & LEDs pop cleanly!)
+    // 10. Fast HDR HalfFloat 2x MSAA EffectComposer + Half-Res Selective Bloom (Zero White-Room Glare!)
     if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
+      const dpr = this.renderer.getPixelRatio();
+      const rt = new THREE.WebGLRenderTarget(
+        Math.max(1, Math.floor(width * dpr)),
+        Math.max(1, Math.floor(height * dpr)),
+        {
+          type: THREE.HalfFloatType,
+          samples: isCompactGpu ? 0 : 2,
+        }
+      );
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(width, height);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
 
       this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(width, height),
-        0.22,
-        0.34,
-        0.84
+        new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
+        0.16,
+        0.32,
+        1.14
       );
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -514,11 +679,13 @@ export class RouterSceneController {
       this.bunkerRig.switchboardHitProxy,
       this.mainServer.hitProxy,
       ...this.nodeRacks.map((r) => r.hitProxy),
+      ...this.dbVaultRig.hitProxies,
     ];
     this.screenPickables = [
       ...this.mainServer.screenMeshes,
       ...this.nodeRacks.flatMap((r) => r.screenMeshes),
       ...this.nocDisplaysRig.screenPickables,
+      ...this.dbVaultRig.screenPickables,
     ];
   }
 
@@ -627,12 +794,7 @@ export class RouterSceneController {
       this.controls.target
         .copy(this.camera.position)
         .addScaledVector(this.flyForward, 9.5);
-      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
-      this.controls.target.y = THREE.MathUtils.clamp(
-        this.controls.target.y,
-        0.6,
-        ROOM_MAX_Y - 0.5
-      );
+      this.constrainInsideRoom(this.controls.target, undefined, false, true);
       this.constrainInsideRoom(this.camera.position, undefined, false);
       this.controls.update();
     }
@@ -797,6 +959,29 @@ export class RouterSceneController {
         };
         break;
       }
+      case 'db-vault': {
+        const pos = new THREE.Vector3(0, FPP_EYE_STAND, HALLWAY_END_Z - 1.35);
+        this.constrainInsideRoom(pos, undefined, true);
+        this.fppElevatedHold = false;
+        // When jumping from the Main Hall, stage smoothly inside the North Hallway entry so the camera glides straight into the DB Vault aisle with zero doorway snag!
+        if (this.fppPos.z > NORTH_PORTAL_Z - 1.0 && this.cameraMode === 'fpp') {
+          this.fppPos.set(0, FPP_EYE_STAND, HALLWAY_END_Z + 4.8);
+          this.fppFootY = 0;
+          this.fppVel.set(0, 0, 0);
+          const entryLook = computeLookAngles(
+            this.fppPos,
+            new THREE.Vector3(0, 3.15, DB_VAULT_END_Z + 1.0)
+          );
+          this.fppYaw = this.fppTargetYaw = entryLook.yaw;
+          this.fppPitch = this.fppTargetPitch = entryLook.pitch;
+          this.camera.position.copy(this.fppPos);
+        }
+        this.cameraGoal = {
+          position: pos,
+          target: new THREE.Vector3(0, 3.15, DB_VAULT_END_Z + 1.0),
+        };
+        break;
+      }
       case 'orbital':
       default: {
         const pos =
@@ -849,6 +1034,23 @@ export class RouterSceneController {
     if (id === 'router') {
       this.setCameraPreset('core');
       return;
+    }
+    if (id === 'db-cluster' || id.startsWith('db-exa-')) {
+      const dbTarget = this.dbVaultRig.getFocusTarget(id);
+      if (dbTarget) {
+        if (this.cameraMode === 'fpp') {
+          dbTarget.position.y = FPP_EYE_STAND;
+          if (this.fppPos.z > NORTH_PORTAL_Z - 1.0) {
+            this.fppPos.set(0, FPP_EYE_STAND, HALLWAY_END_Z + 3.5);
+            this.fppFootY = 0;
+            this.fppVel.set(0, 0, 0);
+          }
+        }
+        this.constrainInsideRoom(dbTarget.position, undefined, true);
+        this.fppElevatedHold = false;
+        this.cameraGoal = dbTarget;
+        return;
+      }
     }
     const rack = this.nodeRacks.find((r) => r.nodeId === id);
     if (!rack) return;
@@ -1370,16 +1572,16 @@ export class RouterSceneController {
   };
 
   /**
-   * Projects a 3D point strictly inside the 8 octagonal room walls (with smooth wall-sliding velocity cancellation).
+   * Projects a 3D point strictly inside the 8 octagonal room walls (optionally skipping North wall i=0 when traversing the open portal).
    */
   private constrainPointInsideOctagon(
     pos: THREE.Vector3,
     maxWallDist: number,
-    vel?: THREE.Vector3
+    vel?: THREE.Vector3,
+    skipNorthWall = false
   ) {
-    // Two passes ensure sharp 45-degree wall corners are resolved cleanly without popping
     for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < OCTAGON_WALL_NORMALS.length; i++) {
+      for (let i = skipNorthWall ? 1 : 0; i < OCTAGON_WALL_NORMALS.length; i++) {
         const nx = OCTAGON_WALL_NORMALS[i][0];
         const nz = OCTAGON_WALL_NORMALS[i][1];
         const dist = pos.x * nx + pos.z * nz;
@@ -1400,65 +1602,153 @@ export class RouterSceneController {
   }
 
   /**
-   * Airtight inside-room boundary + smooth solid obstacle sliding.
-   * Guarantees the camera can NEVER go outside the octagonal walls, below the floor, or above the ceiling.
+   * Airtight 3-Zone Continuous Room Containment Solver:
+   * Zone 1 = Main Octagon Hall -> Open Blast Door -> Zone 2 = 14m Utility Hallway -> Zone 3 = Exascale DB Vault.
+   * Guarantees camera & player NEVER clip outside any wall, ceiling, floor, closed blast door, or server cabinet!
    */
   private constrainInsideRoom(
     pos: THREE.Vector3,
     vel?: THREE.Vector3,
-    collideHardware = false
+    collideHardware = false,
+    isOrbitTarget = false
   ) {
-    // 1. Strict floor & ceiling containment
-    if (pos.y < ROOM_MIN_Y) {
-      pos.y = ROOM_MIN_Y;
-      if (vel && vel.y < 0) vel.y = 0;
-    } else if (pos.y > ROOM_MAX_Y) {
-      pos.y = ROOM_MAX_Y;
-      if (vel && vel.y > 0) vel.y = 0;
-    }
+    const minY = isOrbitTarget ? 0.6 : ROOM_MIN_Y;
+    const portalWallDist = ROOM_OCTAGON_APOTHEM - 1.9;
+    const hallwaySideClamp = HALLWAY_HALF_W - (isOrbitTarget ? 0.6 : 1.15);
+    const hallwayCeilingClamp = HALLWAY_CEILING_Y - (isOrbitTarget ? 0.6 : 1.35);
+    const vaultSideClamp = DB_VAULT_HALF_W - (isOrbitTarget ? 0.8 : 1.5);
+    const vaultNorthClamp = DB_VAULT_END_Z + (isOrbitTarget ? 0.8 : 1.65);
+    const vaultCeilingClamp = DB_VAULT_CEILING_Y - (isOrbitTarget ? 0.6 : 1.45);
+    const isCrossRoomPreset =
+      this.cameraGoal !== null &&
+      ((pos.z > NORTH_PORTAL_Z) !== (this.cameraGoal.position.z > NORTH_PORTAL_Z));
+    const doorOpenEnough =
+      isOrbitTarget || isCrossRoomPreset || this.bunkerRig.getDoorOpenRatio() > 0.35;
 
-    // 2. Smooth solid collision around central Core Router plinth & Server Node Racks in FPP walk mode
-    if (collideHardware && pos.y < 8.6) {
-      const centerDist = Math.hypot(pos.x, pos.z);
-      if (centerDist < MAIN_PLINTH_COLLIDE_R) {
-        const nx = centerDist > 0.001 ? pos.x / centerDist : 1;
-        const nz = centerDist > 0.001 ? pos.z / centerDist : 0;
-        pos.x = nx * MAIN_PLINTH_COLLIDE_R;
-        pos.z = nz * MAIN_PLINTH_COLLIDE_R;
-        if (vel) {
-          const inward = vel.x * nx + vel.z * nz;
-          if (inward < 0) {
-            vel.x -= inward * nx;
-            vel.z -= inward * nz;
+    if (pos.z > NORTH_PORTAL_Z + 0.35) {
+      // ZONE 1: Main Octagon Server Hall
+      pos.y = THREE.MathUtils.clamp(pos.y, minY, ROOM_MAX_Y);
+
+      if (collideHardware && pos.y < 8.6) {
+        const centerDist = Math.hypot(pos.x, pos.z);
+        if (centerDist < MAIN_PLINTH_COLLIDE_R) {
+          const nx = centerDist > 0.001 ? pos.x / centerDist : 1;
+          const nz = centerDist > 0.001 ? pos.z / centerDist : 0;
+          pos.x = nx * MAIN_PLINTH_COLLIDE_R;
+          pos.z = nz * MAIN_PLINTH_COLLIDE_R;
+          if (vel) {
+            const inward = vel.x * nx + vel.z * nz;
+            if (inward < 0) {
+              vel.x -= inward * nx;
+              vel.z -= inward * nz;
+            }
           }
         }
-      }
 
-      if (pos.y < 6.4) {
-        for (let i = 0; i < this.nodeRacks.length; i++) {
-          const rackPos = this.nodeRacks[i].position;
-          const dx = pos.x - rackPos.x;
-          const dz = pos.z - rackPos.z;
-          const d = Math.hypot(dx, dz);
-          if (d < NODE_RACK_COLLIDE_R) {
-            const nx = d > 0.001 ? dx / d : 1;
-            const nz = d > 0.001 ? dz / d : 0;
-            pos.x = rackPos.x + nx * NODE_RACK_COLLIDE_R;
-            pos.z = rackPos.z + nz * NODE_RACK_COLLIDE_R;
-            if (vel) {
-              const inward = vel.x * nx + vel.z * nz;
-              if (inward < 0) {
-                vel.x -= inward * nx;
-                vel.z -= inward * nz;
+        if (pos.y < 6.4) {
+          for (let i = 0; i < this.nodeRacks.length; i++) {
+            const rackPos = this.nodeRacks[i].position;
+            const dx = pos.x - rackPos.x;
+            const dz = pos.z - rackPos.z;
+            const d = Math.hypot(dx, dz);
+            if (d < NODE_RACK_COLLIDE_R) {
+              const nx = d > 0.001 ? dx / d : 1;
+              const nz = d > 0.001 ? dz / d : 0;
+              pos.x = rackPos.x + nx * NODE_RACK_COLLIDE_R;
+              pos.z = rackPos.z + nz * NODE_RACK_COLLIDE_R;
+              if (vel) {
+                const inward = vel.x * nx + vel.z * nz;
+                if (inward < 0) {
+                  vel.x -= inward * nx;
+                  vel.z -= inward * nz;
+                }
               }
             }
           }
         }
       }
-    }
 
-    // 3. Exact 8-wall octagonal room boundary with smooth sliding (runs LAST so walls always win!)
-    this.constrainPointInsideOctagon(pos, ROOM_MAX_WALL_DIST, vel);
+      const inPortalLane =
+        doorOpenEnough &&
+        Math.abs(pos.x) <= hallwaySideClamp &&
+        pos.y <= hallwayCeilingClamp;
+      this.constrainPointInsideOctagon(
+        pos,
+        isOrbitTarget ? ROOM_TARGET_MAX_WALL_DIST : portalWallDist,
+        vel,
+        inPortalLane
+      );
+    } else if (pos.z >= HALLWAY_END_Z - 0.35) {
+      // ZONE 2: North Utility Hallway (connects Main Hall <-> DB Vault)
+      pos.y = THREE.MathUtils.clamp(pos.y, minY, hallwayCeilingClamp);
+      if (pos.x < -hallwaySideClamp) {
+        pos.x = -hallwaySideClamp;
+        if (vel && vel.x < 0) vel.x = 0;
+      } else if (pos.x > hallwaySideClamp) {
+        pos.x = hallwaySideClamp;
+        if (vel && vel.x > 0) vel.x = 0;
+      }
+      // If door slammed shut while outside threshold, prevent backing into closed leaf
+      if (!doorOpenEnough && pos.z > NORTH_PORTAL_Z - 1.2) {
+        pos.z = NORTH_PORTAL_Z - 1.2;
+        if (vel && vel.z > 0) vel.z = 0;
+      }
+    } else {
+      // ZONE 3: Exascale Database Supercomputer Vault
+      pos.y = THREE.MathUtils.clamp(pos.y, minY, vaultCeilingClamp);
+
+      if (collideHardware) {
+        const margin = 0.92;
+        for (let i = 0; i < DB_VAULT_OBSTACLES.length; i++) {
+          const box = DB_VAULT_OBSTACLES[i];
+          if (pos.y > box.maxY) continue;
+          const bMinX = box.minX - margin;
+          const bMaxX = box.maxX + margin;
+          const bMinZ = box.minZ - margin;
+          const bMaxZ = box.maxZ + margin;
+          if (pos.x > bMinX && pos.x < bMaxX && pos.z > bMinZ && pos.z < bMaxZ) {
+            const penLeft = pos.x - bMinX;
+            const penRight = bMaxX - pos.x;
+            const penBack = pos.z - bMinZ;
+            const penFront = bMaxZ - pos.z;
+            const minPen = Math.min(penLeft, penRight, penBack, penFront);
+            if (minPen === penLeft) {
+              pos.x = bMinX;
+              if (vel && vel.x > 0) vel.x = 0;
+            } else if (minPen === penRight) {
+              pos.x = bMaxX;
+              if (vel && vel.x < 0) vel.x = 0;
+            } else if (minPen === penBack) {
+              pos.z = bMinZ;
+              if (vel && vel.z > 0) vel.z = 0;
+            } else {
+              pos.z = bMaxZ;
+              if (vel && vel.z < 0) vel.z = 0;
+            }
+          }
+        }
+      }
+
+      if (pos.x < -vaultSideClamp) {
+        pos.x = -vaultSideClamp;
+        if (vel && vel.x < 0) vel.x = 0;
+      } else if (pos.x > vaultSideClamp) {
+        pos.x = vaultSideClamp;
+        if (vel && vel.x > 0) vel.x = 0;
+      }
+      if (pos.z < vaultNorthClamp) {
+        pos.z = vaultNorthClamp;
+        if (vel && vel.z < 0) vel.z = 0;
+      }
+
+      // South wall of DB Vault outside the 7.1m portal lane
+      const inVaultPortalLane =
+        Math.abs(pos.x) <= hallwaySideClamp && pos.y <= hallwayCeilingClamp;
+      if (!inVaultPortalLane && pos.z > HALLWAY_END_Z - 1.35) {
+        pos.z = HALLWAY_END_Z - 1.35;
+        if (vel && vel.z > 0) vel.z = 0;
+      }
+    }
   }
 
   /**
@@ -1626,12 +1916,7 @@ export class RouterSceneController {
       this.camera.position.add(this.flyMove);
       this.controls.target.add(this.flyMove);
       this.constrainInsideRoom(this.camera.position, undefined, false);
-      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
-      this.controls.target.y = THREE.MathUtils.clamp(
-        this.controls.target.y,
-        0.6,
-        ROOM_MAX_Y - 0.5
-      );
+      this.constrainInsideRoom(this.controls.target, undefined, false, true);
     }
   }
 
@@ -1639,14 +1924,25 @@ export class RouterSceneController {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
+    const isCompactGpu =
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      window.innerWidth < 820;
+    const dpr = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio, isCompactGpu ? 1.25 : 1.5);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
     if (this.composer) {
+      this.composer.setPixelRatio(dpr);
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(width, height);
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.floor(width * 0.5)),
+        Math.max(1, Math.floor(height * 0.5))
+      );
     }
   };
 
@@ -1728,97 +2024,180 @@ export class RouterSceneController {
     );
     const lv = this.roomLightLevel;
 
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.18, 0.56, lv);
-    this.overheadDirLight.intensity = THREE.MathUtils.lerp(0.2, 1.12, lv);
-    this.fillDirLight.intensity = THREE.MathUtils.lerp(0.14, 0.4, lv);
-    this.keySpotLight.intensity = THREE.MathUtils.lerp(6.5, 36.0, lv);
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.18, 0.34, lv);
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.86, 0.94, lv);
-    this.switchboardAccentLight.intensity = THREE.MathUtils.lerp(3.8, 1.4, lv);
+    const vaultBlend = THREE.MathUtils.clamp(
+      (HALLWAY_END_Z + 3.2 - this.camera.position.z) / 7.5,
+      0,
+      1
+    );
+    const mainHallVisibility = 1 - vaultBlend;
+    // Calm, comfortable auto-exposure stepping down slightly in the bright white DB Vault (zero blinding glare!)
+    this.hemiLight.intensity = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.16, 0.46, lv),
+      THREE.MathUtils.lerp(0.18, 0.54, lv),
+      vaultBlend
+    );
+    _hemiGroundCurrent.copy(_hemiGroundMain).lerp(_hemiGroundVault, vaultBlend * lv * 0.65);
+    this.hemiLight.groundColor.copy(_hemiGroundCurrent);
+    this.overheadDirLight.intensity = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.24, 1.24, lv),
+      THREE.MathUtils.lerp(0.16, 0.72, lv),
+      vaultBlend
+    );
+    this.fillDirLight.intensity = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.14, 0.4, lv),
+      THREE.MathUtils.lerp(0.12, 0.3, lv),
+      vaultBlend
+    );
+    this.keySpotLight.intensity = THREE.MathUtils.lerp(8.5, 38.0, lv) * mainHallVisibility;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.22, 0.6, lv),
+      THREE.MathUtils.lerp(0.2, 0.46, lv),
+      vaultBlend
+    );
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.9, 0.96, lv),
+      THREE.MathUtils.lerp(0.84, 0.86, lv),
+      vaultBlend
+    );
+    this.switchboardAccentLight.intensity =
+      THREE.MathUtils.lerp(3.8, 1.4, lv) * mainHallVisibility;
 
-    const bayIntensity = THREE.MathUtils.lerp(3.2, 11.5, lv);
+    const bayIntensity = THREE.MathUtils.lerp(2.8, 12.0, lv) * mainHallVisibility;
     for (let i = 0; i < this.ceilingBayLights.length; i++) {
       this.ceilingBayLights[i].intensity = bayIntensity;
     }
 
     _bgCurrent.copy(_bgColorOff).lerp(_bgColorOn, lv);
+    _vaultFogCurrent.copy(_vaultFogOff).lerp(_vaultFogOn, lv);
     if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.copy(_bgCurrent);
+      this.scene.background.copy(_bgCurrent).lerp(_vaultFogCurrent, vaultBlend);
     }
-    this.fog.color.copy(_bgCurrent);
+    this.fog.color.copy(_bgCurrent).lerp(_vaultFogCurrent, vaultBlend);
+    this.fog.density = THREE.MathUtils.lerp(0.0068, 0.0024, vaultBlend);
     this.cablePhysics.setRoomLightLevel(lv, _bgCurrent.getHex());
 
-    // 3. Step Heavy Organized Braided Cable Physics (Load-Reactive Pulse Speed!)
-    this.cablePhysics.syncNodeStates(
-      this.sim.nodes,
-      summary.coreLoad,
-      this.spikeSmooth
-    );
-    this.cablePhysics.update(dt, this.elapsed);
+    // 3. Step Main Hall Fiber-Optic Cable Physics (skip heavy Verlet solver when deep inside DB Vault!)
+    const inMainHall = this.camera.position.z > HALLWAY_END_Z - 2.5;
+    const nearDbVault = this.camera.position.z < NORTH_PORTAL_Z + 10.0;
+    if (inMainHall) {
+      this.cablePhysics.syncNodeStates(
+        this.sim.nodes,
+        summary.coreLoad,
+        this.spikeSmooth
+      );
+      this.cablePhysics.update(dt, this.elapsed);
+    }
 
-    // 4. Update Room Architecture
-    this.bunkerRig.update(
-      dt,
-      this.elapsed,
-      this.spikeSmooth,
-      summary.coreLoad,
-      this.roomLightsOn,
-      this.fanRgbOn
+    // 4. Update Room Architecture + Automatic Proximity Blast Door
+    const distToPortal = Math.hypot(
+      this.camera.position.x,
+      this.camera.position.z - NORTH_PORTAL_Z
     );
+    const doorShouldOpen =
+      distToPortal < 10.5 ||
+      (this.cameraGoal !== null && this.cameraGoal.position.z < NORTH_PORTAL_Z + 1.5);
+    const doorRes = this.bunkerRig.updateDoor(doorShouldOpen, dt);
+    if (doorRes.edge) {
+      this.sound.playDoorSlide(doorRes.edge === 'opening');
+    }
 
-    // 5. Update Main Server & All 7 Server Node Racks
+    // Dynamic 2K shadow frustum smoothly tracks player Z across Main Hall & DB Vault
+    if (!this.isSoftwareGl) {
+      const shadowZ = THREE.MathUtils.clamp(this.camera.position.z, -56, 0);
+      this.overheadDirLight.position.set(11.5, BUNKER_CEILING_Y - 0.5, shadowZ + 11.0);
+      this.overheadDirLight.target.position.set(0, 0, shadowZ);
+      this.overheadDirLight.target.updateMatrixWorld();
+    }
+
     const activeHover = this.handHoveredId ?? this.externalHoverId ?? this.hoveredId;
-    this.mainServer.update(
-      dt,
-      this.elapsed,
-      summary.coreLoad,
-      this.spikeSmooth,
-      activeHover === 'router',
-      this.selectedId === 'router',
-      this.fanRgbOn
-    );
-
-    for (let i = 0; i < this.nodeRacks.length; i++) {
-      const rack = this.nodeRacks[i];
-      const st = this.sim.nodes[i];
-      if (!st) continue;
-      rack.update(
+    if (inMainHall) {
+      this.bunkerRig.update(
         dt,
         this.elapsed,
-        st,
-        activeHover === rack.nodeId,
-        this.selectedId === rack.nodeId,
+        this.spikeSmooth,
+        summary.coreLoad,
+        this.roomLightsOn,
+        this.fanRgbOn
+      );
+
+      // 5. Update Main Server & All 7 Server Node Racks
+      this.mainServer.update(
+        dt,
+        this.elapsed,
+        summary.coreLoad,
+        this.spikeSmooth,
+        activeHover === 'router',
+        this.selectedId === 'router',
+        this.fanRgbOn
+      );
+
+      for (let i = 0; i < this.nodeRacks.length; i++) {
+        const rack = this.nodeRacks[i];
+        const st = this.sim.nodes[i];
+        if (!st) continue;
+        rack.update(
+          dt,
+          this.elapsed,
+          st,
+          activeHover === rack.nodeId,
+          this.selectedId === rack.nodeId,
+          this.fanRgbOn
+        );
+      }
+
+      this.crewAndRobotsRig.update(
+        dt,
+        this.elapsed,
+        this.sim.nodes,
+        summary.coreLoad,
+        summary.spikeActive
+      );
+      this.nocDisplaysRig.update(
+        dt,
+        this.elapsed,
+        summary,
+        this.sim.nodes,
+        this.sim.logs,
+        this.crewAndRobotsRig.getRobotStatuses(),
         this.fanRgbOn
       );
     }
 
-    // 5b. Animate Engineers (Men & Women) + Autonomous Maintenance Robots + Staggered Big Wall & Desktop Screens
-    this.crewAndRobotsRig.update(
-      dt,
-      this.elapsed,
-      this.sim.nodes,
-      summary.coreLoad,
-      summary.spikeActive
-    );
-    this.nocDisplaysRig.update(
-      dt,
-      this.elapsed,
-      summary,
-      this.sim.nodes,
-      this.sim.logs,
-      this.crewAndRobotsRig.getRobotStatuses(),
-      this.fanRgbOn
-    );
+    this.dbEngine.step(dt, this.elapsed, summary);
+    const dbSummary = this.dbEngine.getSummary();
+    if (nearDbVault || this.lastScreenUpdate === 0) {
+      this.dbVaultRig.update(
+        dt,
+        this.elapsed,
+        dbSummary,
+        this.dbEngine.shards,
+        this.dbEngine.queries,
+        lv,
+        this.fanRgbOn
+      );
+    }
 
-    // Update live 3D LCD monitors (~4 Hz) with real Swarm Router telemetry & routed events
-    if (now - this.lastScreenUpdate > 240) {
+    // Stagger live 3D LCD monitor redraws (~5 Hz zone-aware -> zero CanvasTexture upload hitches!)
+    if (now - this.lastScreenUpdate > 200) {
+      const isInitialBurst = this.lastScreenUpdate === 0;
       this.lastScreenUpdate = now;
-      this.mainServer.updateScreen(summary, this.sim.nodes, this.sim.logs);
-      for (let i = 0; i < this.nodeRacks.length; i++) {
-        const st = this.sim.nodes[i];
-        if (st) {
-          this.nodeRacks[i].updateScreen(st, this.sim.logs);
+      if (inMainHall || isInitialBurst) {
+        this.mainServer.updateScreen(summary, this.sim.nodes, this.sim.logs);
+        const totalRacks = this.nodeRacks.length;
+        if (totalRacks > 0) {
+          const batchSize = isInitialBurst ? totalRacks : Math.min(2, totalRacks);
+          for (let b = 0; b < batchSize; b++) {
+            const idx = (this.rackScreenCursor + b) % totalRacks;
+            const st = this.sim.nodes[idx];
+            if (st) {
+              this.nodeRacks[idx].updateScreen(st, this.sim.logs);
+            }
+          }
+          this.rackScreenCursor = (this.rackScreenCursor + batchSize) % totalRacks;
         }
+      }
+      if (nearDbVault || isInitialBurst) {
+        this.dbVaultRig.updateScreens(dbSummary, this.dbEngine.shards, this.dbEngine.queries);
       }
     }
 
@@ -1852,8 +2231,20 @@ export class RouterSceneController {
     if (this.cameraMode === 'fpp') {
       if (this.cameraGoal) {
         const lambda = 5.6;
-        this.fppPos.x = THREE.MathUtils.damp(this.fppPos.x, this.cameraGoal.position.x, lambda, dt);
-        this.fppPos.y = THREE.MathUtils.damp(this.fppPos.y, this.cameraGoal.position.y, lambda, dt);
+        const crossingPortal =
+          (this.fppPos.z > NORTH_PORTAL_Z - 1.5) !==
+          (this.cameraGoal.position.z > NORTH_PORTAL_Z - 1.5);
+        const goalX = crossingPortal ? 0 : this.cameraGoal.position.x;
+        const goalY = crossingPortal
+          ? Math.min(this.cameraGoal.position.y, HALLWAY_CEILING_Y - 1.8)
+          : this.cameraGoal.position.y;
+        this.fppPos.x = THREE.MathUtils.damp(
+          this.fppPos.x,
+          goalX,
+          crossingPortal ? lambda * 2.6 : lambda,
+          dt
+        );
+        this.fppPos.y = THREE.MathUtils.damp(this.fppPos.y, goalY, lambda * 1.4, dt);
         this.fppPos.z = THREE.MathUtils.damp(this.fppPos.z, this.cameraGoal.position.z, lambda, dt);
         this.constrainInsideRoom(this.fppPos, undefined, false);
         this.fppFootY = Math.max(0, this.fppPos.y - this.fppEyeHeight);
@@ -1941,14 +2332,9 @@ export class RouterSceneController {
 
       this.applyOrbitRoomWalkKeys(dt);
       this.controls.update();
-      // Ironclad room boundary enforcement — camera can NEVER leave the room!
+      // Ironclad 3-zone room boundary enforcement — camera can NEVER leave the rooms!
       this.constrainInsideRoom(this.camera.position, undefined, false);
-      this.constrainPointInsideOctagon(this.controls.target, ROOM_TARGET_MAX_WALL_DIST);
-      this.controls.target.y = THREE.MathUtils.clamp(
-        this.controls.target.y,
-        0.6,
-        ROOM_MAX_Y - 0.5
-      );
+      this.constrainInsideRoom(this.controls.target, undefined, false, true);
     }
 
     if (this.showLabels && now - this.lastLabelEmit > 48) {
@@ -2075,6 +2461,7 @@ export class RouterSceneController {
     this.cablePhysics.dispose();
     this.nocDisplaysRig.dispose();
     this.crewAndRobotsRig.dispose();
+    this.dbVaultRig.dispose();
     this.textures.dispose();
     this.targetBeamLine.geometry.dispose();
     this.targetBeamMat.dispose();
@@ -2090,6 +2477,7 @@ export class RouterSceneController {
       }
     });
 
+    this.envRenderTarget.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {

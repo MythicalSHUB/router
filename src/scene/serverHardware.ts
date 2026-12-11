@@ -271,16 +271,24 @@ function buildMachinedGimbalRing(
   return g;
 }
 
-function createLiveScreenSurface(w: number, h: number) {
+function createLiveScreenSurface(
+  logicalW: number,
+  logicalH: number,
+  maxAnisotropy: number,
+  dpr = 1.5
+) {
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = Math.round(logicalW * dpr);
+  canvas.height = Math.round(logicalH * dpr);
   const ctx = canvas.getContext('2d')!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  return { canvas, ctx, texture };
+  texture.anisotropy = maxAnisotropy;
+  return { canvas, ctx, texture, logicalWidth: logicalW, logicalHeight: logicalH };
 }
 
 function getLoadStatusHex(load: number, online: boolean): string {
@@ -314,26 +322,26 @@ export function buildMainServerMonolith(
 
   const chassisCharcoalMat = new THREE.MeshStandardMaterial({
     color: 0x161a20,
-    roughness: 0.62,
-    metalness: 0.54,
+    roughness: 0.44,
+    metalness: 0.68,
   });
 
   const panelSlateMat = new THREE.MeshStandardMaterial({
     color: 0x222831,
-    roughness: 0.64,
-    metalness: 0.5,
+    roughness: 0.46,
+    metalness: 0.62,
   });
 
   const brushedAlumMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa3ad,
-    roughness: 0.46,
-    metalness: 0.68,
+    color: 0xa4adb8,
+    roughness: 0.32,
+    metalness: 0.84,
   });
 
   const galvanizedMat = new THREE.MeshStandardMaterial({
-    color: 0x7b838d,
-    roughness: 0.54,
-    metalness: 0.6,
+    color: 0x808994,
+    roughness: 0.42,
+    metalness: 0.72,
   });
 
   const coldCoolantMat = new THREE.MeshStandardMaterial({
@@ -400,7 +408,12 @@ export function buildMainServerMonolith(
   });
 
   // High-DPI 640x400 Live Telemetry LCD Screen for the Main Server
-  const mainScreen = createLiveScreenSurface(640, 400);
+  const mainScreen = createLiveScreenSurface(
+    640,
+    400,
+    textures.mainServerAlbedo.anisotropy,
+    1.6
+  );
   const mainLoadHist: number[] = new Array(32).fill(38);
   const mainRpsHist: number[] = new Array(32).fill(52);
   const mainScreenMat = new THREE.MeshStandardMaterial({
@@ -1127,9 +1140,7 @@ export function buildMainServerMonolith(
     nodes: ServerNodeState[],
     recentLogs: RequestLogEntry[]
   ) => {
-    const { ctx, canvas, texture } = mainScreen;
-    const w = canvas.width;
-    const h = canvas.height;
+    const { ctx, texture, logicalWidth: w, logicalHeight: h } = mainScreen;
 
     mainLoadHist.push(summary.coreLoad);
     if (mainLoadHist.length > 32) mainLoadHist.shift();
@@ -1469,26 +1480,26 @@ export function buildServerNodeRack(
 
   const chassisMat = new THREE.MeshStandardMaterial({
     color: 0x161a20,
-    roughness: 0.62,
-    metalness: 0.54,
+    roughness: 0.44,
+    metalness: 0.68,
   });
 
   const panelMat = new THREE.MeshStandardMaterial({
     color: 0x222831,
-    roughness: 0.64,
-    metalness: 0.5,
+    roughness: 0.46,
+    metalness: 0.62,
   });
 
   const brushedAlumMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa3ad,
-    roughness: 0.46,
-    metalness: 0.68,
+    color: 0xa4adb8,
+    roughness: 0.32,
+    metalness: 0.84,
   });
 
   const galvanizedMat = new THREE.MeshStandardMaterial({
-    color: 0x7b838d,
-    roughness: 0.54,
-    metalness: 0.6,
+    color: 0x808994,
+    roughness: 0.42,
+    metalness: 0.72,
   });
 
   const cableSheathMat = new THREE.MeshStandardMaterial({
@@ -1538,7 +1549,12 @@ export function buildServerNodeRack(
   });
 
   // High-DPI 512x340 Live Telemetry Display Texture for this real Swarm instance
-  const nodeScreen = createLiveScreenSurface(512, 340);
+  const nodeScreen = createLiveScreenSurface(
+    512,
+    340,
+    textures.nodeFaceAlbedo.anisotropy,
+    1.5
+  );
   const nodeLoadHist: number[] = new Array(24).fill(node.load);
   const nodeQueueHist: number[] = new Array(24).fill(Math.min(100, node.inQueue * 5));
   const nodeScreenMat = new THREE.MeshStandardMaterial({
@@ -1918,9 +1934,7 @@ export function buildServerNodeRack(
 
   // Ultra-Detailed 512x340 REAL Swarm Instance Telemetry Renderer for Floating Fan-Facing Monitor
   const updateScreen = (st: ServerNodeState, recentLogs: RequestLogEntry[]) => {
-    const { ctx, canvas, texture } = nodeScreen;
-    const w = canvas.width;
-    const h = canvas.height;
+    const { ctx, texture, logicalWidth: w, logicalHeight: h } = nodeScreen;
 
     nodeLoadHist.push(st.online ? st.load : 0);
     if (nodeLoadHist.length > 24) nodeLoadHist.shift();

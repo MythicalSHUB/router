@@ -24,7 +24,7 @@ export interface ServerCrewAndRobotsRig {
   dispose: () => void;
 }
 
-interface ArticulatedHumanParts {
+export interface ArticulatedHumanParts {
   root: THREE.Group;
   pelvis: THREE.Object3D;
   torso: THREE.Object3D;
@@ -41,6 +41,18 @@ interface ArticulatedHumanParts {
   ready: boolean;
   scanBeam?: THREE.Mesh;
   scanBeamMat?: THREE.MeshBasicMaterial;
+}
+
+let cachedPlyRawPromise: Promise<THREE.BufferGeometry> | null = null;
+
+export function loadSharedSloydHumanRaw(): Promise<THREE.BufferGeometry> {
+  if (!cachedPlyRawPromise) {
+    cachedPlyRawPromise = new Promise<THREE.BufferGeometry>((resolve, reject) => {
+      const loader = new PLYLoader();
+      loader.load('/models/sloyd-human.ply', resolve, undefined, reject);
+    });
+  }
+  return cachedPlyRawPromise;
 }
 
 interface SeatedOperatorActor {
@@ -103,7 +115,7 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
   return current + diff * (1 - Math.exp(-lambda * dt));
 }
 
-function dampRot(
+export function dampRot(
   obj: THREE.Object3D,
   tx: number,
   ty: number,
@@ -114,6 +126,139 @@ function dampRot(
   obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, tx, lambda, dt);
   obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, ty, lambda, dt);
   obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, tz, lambda, dt);
+}
+
+export function animateSeatedHumanPose(
+  p: ArticulatedHumanParts,
+  dt: number,
+  elapsed: number,
+  phase: number,
+  alertActive: boolean
+) {
+  if (!p.ready) return;
+  const t = elapsed + phase;
+  const breath = Math.sin(t * 1.15);
+
+  dampRot(
+    p.torso,
+    0.055 + breath * 0.014 + (alertActive ? 0.025 : 0),
+    Math.sin(t * 0.34) * 0.045,
+    0,
+    5,
+    dt
+  );
+
+  const glanceYaw = Math.sin(t * 0.42) * 0.22 + Math.sin(t * 0.17) * 0.1;
+  const glancePitch = -0.03 - Math.max(0, Math.sin(t * 0.26 - 0.9)) * 0.16;
+  dampRot(p.head, glancePitch, glanceYaw, Math.sin(t * 0.31) * 0.025, 4.5, dt);
+
+  const isTyping = Math.sin(t * 0.55) > -0.25;
+  const typeTapL = isTyping ? Math.sin(t * 5.2) * 0.018 : 0;
+  const typeTapR = isTyping ? Math.cos(t * 5.6) * 0.018 : 0;
+
+  dampRot(p.shoulderL, -0.48 + breath * 0.01, 0.08, 0.62, 6, dt);
+  dampRot(p.elbowL, -0.46 + typeTapL, 0.14, 0.08, 9, dt);
+
+  const usingMouse = Math.sin(t * 0.45) > 0.35;
+  if (usingMouse) {
+    dampRot(p.shoulderR, -0.46, -0.14 + Math.sin(t * 1.4) * 0.03, -0.61, 5, dt);
+    dampRot(p.elbowR, -0.42 + Math.cos(t * 1.6) * 0.015, -0.14, -0.08, 6, dt);
+  } else {
+    dampRot(p.shoulderR, -0.48 + breath * 0.01, -0.08, -0.62, 6, dt);
+    dampRot(p.elbowR, -0.46 + typeTapR, -0.14, -0.08, 9, dt);
+  }
+}
+
+export function animateWalkingHumanPose(
+  p: ArticulatedHumanParts,
+  dt: number,
+  walkCycle: number
+) {
+  if (!p.ready) return;
+  const stride = Math.sin(walkCycle);
+  const swingL = Math.max(0, -Math.cos(walkCycle));
+  const swingR = Math.max(0, Math.cos(walkCycle));
+
+  p.pelvis.position.y = THREE.MathUtils.damp(
+    p.pelvis.position.y,
+    p.pelvisBaseY + Math.abs(Math.cos(walkCycle)) * 0.026,
+    10,
+    dt
+  );
+  dampRot(p.torso, 0.035, -stride * 0.055, stride * 0.018, 8, dt);
+  dampRot(p.head, -0.02, stride * 0.04, 0, 7, dt);
+
+  dampRot(p.hipL, stride * 0.28, 0, 0, 12, dt);
+  dampRot(p.kneeL, swingL * 0.4, 0, 0, 12, dt);
+  dampRot(p.hipR, -stride * 0.28, 0, 0, 12, dt);
+  dampRot(p.kneeR, swingR * 0.4, 0, 0, 12, dt);
+
+  dampRot(p.shoulderL, -0.34, 0.1, 0.6, 8, dt);
+  dampRot(p.elbowL, -0.36, 0.16, 0.06, 8, dt);
+  dampRot(p.shoulderR, stride * 0.24, -0.02, -0.64, 9, dt);
+  dampRot(p.elbowR, -0.14 - Math.max(0, -stride) * 0.14, 0, -0.03, 9, dt);
+
+  if (p.scanBeamMat) {
+    p.scanBeamMat.opacity = THREE.MathUtils.damp(p.scanBeamMat.opacity, 0, 8, dt);
+  }
+}
+
+export function animateInspectingHumanPose(
+  p: ArticulatedHumanParts,
+  dt: number,
+  elapsed: number,
+  phase: number,
+  warnColorHex: number
+) {
+  if (!p.ready) return;
+  const t = elapsed + phase;
+  const breath = Math.sin(t * 1.25);
+  const weightShift = Math.sin(t * 0.42);
+
+  p.pelvis.position.y = THREE.MathUtils.damp(
+    p.pelvis.position.y,
+    p.pelvisBaseY - 0.015 + breath * 0.008,
+    6,
+    dt
+  );
+  dampRot(p.hipL, -0.04, 0.04, 0, 6, dt);
+  dampRot(p.kneeL, 0.06, 0, 0, 6, dt);
+  dampRot(p.hipR, 0.04, -0.04, 0, 6, dt);
+  dampRot(p.kneeR, 0.05, 0, 0, 6, dt);
+
+  dampRot(p.torso, 0.045 + breath * 0.012, weightShift * 0.045, weightShift * 0.014, 5.5, dt);
+
+  const checkTablet = Math.sin(t * 0.48) > 0.45;
+  dampRot(
+    p.head,
+    checkTablet ? 0.18 : -0.06 + Math.sin(t * 0.55) * 0.06,
+    checkTablet ? -0.22 : Math.sin(t * 0.65) * 0.16,
+    0,
+    4.5,
+    dt
+  );
+
+  dampRot(p.shoulderL, -0.46, 0.14, 0.58, 6, dt);
+  dampRot(p.elbowL, -0.44, 0.2, 0.08, 6, dt);
+  dampRot(
+    p.shoulderR,
+    -0.64 + Math.sin(t * 0.72) * 0.08,
+    -0.08 + Math.cos(t * 0.55) * 0.07,
+    -0.6,
+    5.5,
+    dt
+  );
+  dampRot(p.elbowR, -0.24 + Math.sin(t * 0.9) * 0.04, -0.08, -0.04, 6, dt);
+
+  if (p.scanBeamMat) {
+    p.scanBeamMat.color.setHex(warnColorHex);
+    p.scanBeamMat.opacity = THREE.MathUtils.damp(
+      p.scanBeamMat.opacity,
+      0.15 + Math.sin(t * 5.5) * 0.03,
+      7,
+      dt
+    );
+  }
 }
 
 /**
@@ -206,41 +351,28 @@ function createSculptedLimbGeometry(
   return new THREE.LatheGeometry(pts, segs);
 }
 
-/**
- * Builds tower-scale, studio-sculpted Men & Women Engineers (~3.55–3.80 units tall)
- * and Precision Industrial Maintenance Robots (~3.8–4.8 units tall) using smooth
- * LatheGeometry, beveled ExtrudeGeometry, and TubeGeometry — zero blocky primitives, zero lag!
- */
-export function buildServerCrewAndRobots(
-  seatAnchors: WorkstationSeatAnchor[],
-  initialNodeAngles: number[],
-  initialRingRadius: number,
+export interface PlyTechnicianKit {
+  createHumanActorSlot: () => ArticulatedHumanParts;
+  prepareSkinnedPlyBase: (rawGeo: THREE.BufferGeometry) => THREE.BufferGeometry;
+  attachPlyTechnicianToSlot: (
+    parts: ArticulatedHumanParts,
+    baseGeo: THREE.BufferGeometry,
+    opts: {
+      gender: 'male' | 'female';
+      variantIdx: number;
+      withHiVisVest: boolean;
+      withTools: boolean;
+      isSeated: boolean;
+    }
+  ) => void;
+}
+
+export function createPlyTechnicianKit(
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
   contactShadowTex: THREE.Texture,
   isSoftwareGl: boolean
-): ServerCrewAndRobotsRig {
-  const group = new THREE.Group();
-  group.name = 'server_personnel_and_robots';
-
-  let nodeAngles = [...initialNodeAngles];
-  let ringRadius = initialRingRadius;
-
-  const geos: THREE.BufferGeometry[] = [];
-  const mats: THREE.Material[] = [];
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    geos.push(g);
-    return g;
-  };
-  const trackMat = <T extends THREE.Material>(m: T): T => {
-    mats.push(m);
-    return m;
-  };
-
-  // ============================================================================
-  // 1. REAL SLOYD-HUMAN.PLY SKINNED TECHNICIANS (~3.72m Male / ~3.52m Female)
-  //    Loads /models/sloyd-human.ply once, auto-skins onto an 11-bone skeleton,
-  //    paints multi-zone technician uniforms (boots, cargo pants, polo/jacket,
-  //    reflective hi-vis vest, gloves, skin & hair), and attaches 3D tech gear!
-  // ============================================================================
+): PlyTechnicianKit {
   const PLY_RAW_HEIGHT = 172.68;
   const PLY_TARGET_HEIGHT = 3.72;
   const PLY_SCALE = PLY_TARGET_HEIGHT / PLY_RAW_HEIGHT; // ~0.021543 units/cm
@@ -929,6 +1061,422 @@ export function buildServerCrewAndRobots(
     };
   };
 
+  return {
+    createHumanActorSlot,
+    prepareSkinnedPlyBase,
+    attachPlyTechnicianToSlot,
+  };
+}
+
+export interface SculptedRobotParts {
+  root: THREE.Group;
+  wheels: THREE.Object3D[];
+  mast: THREE.Group;
+  upperBody: THREE.Group;
+  head: THREE.Group;
+  lidar: THREE.Object3D;
+  armL: THREE.Group;
+  forearmL: THREE.Group;
+  armR: THREE.Group;
+  forearmR: THREE.Group;
+  eyeMat: THREE.MeshStandardMaterial;
+  scanFan: THREE.Mesh;
+  scanFanMat: THREE.MeshBasicMaterial;
+}
+
+export function createSculptedRobotKit(
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
+  contactShadowTex: THREE.Texture,
+  isSoftwareGl: boolean,
+  accentHex = 0xe59f10
+) {
+  const shadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.48,
+    })
+  );
+
+  const botCeramicWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xecf1f7, roughness: 0.24, metalness: 0.22 })
+  );
+  const botCarbonDarkMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x161d28, roughness: 0.4, metalness: 0.74 })
+  );
+  const botTitaniumMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xb4becb, roughness: 0.22, metalness: 0.9 })
+  );
+  const botAccentMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.36, metalness: 0.3 })
+  );
+  const botObsidianVisorMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x070b14, roughness: 0.08, metalness: 0.9 })
+  );
+  const botTireRubberMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.85, metalness: 0.06 })
+  );
+  const botCoreGlowMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.8,
+      roughness: 0.18,
+    })
+  );
+
+  const botHullGeo = trackGeo(createChamferedOctagonGeometry(1.12, 0.38, 0.075));
+  const botBumperRingGeo = trackGeo(new THREE.TorusGeometry(1.14, 0.072, 10, 24));
+  const botUnderglowRingGeo = trackGeo(new THREE.TorusGeometry(1.06, 0.032, 8, 24));
+  const botTurretCollarGeo = trackGeo(new THREE.CylinderGeometry(0.54, 0.72, 0.26, 18));
+
+  const tirePts = [
+    new THREE.Vector2(0.18, -0.14),
+    new THREE.Vector2(0.32, -0.14),
+    new THREE.Vector2(0.36, -0.09),
+    new THREE.Vector2(0.36, 0.09),
+    new THREE.Vector2(0.32, 0.14),
+    new THREE.Vector2(0.18, 0.14),
+  ];
+  const botTireGeo = trackGeo(new THREE.LatheGeometry(tirePts, 20));
+  botTireGeo.rotateZ(Math.PI / 2);
+  const botWheelRimGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.2, 0.24, 14));
+  botWheelRimGeo.rotateZ(Math.PI / 2);
+  const botWheelGlowRingGeo = trackGeo(new THREE.TorusGeometry(0.21, 0.022, 8, 18));
+  botWheelGlowRingGeo.rotateY(Math.PI / 2);
+  const botSuspensionArmGeo = trackGeo(new THREE.CapsuleGeometry(0.068, 0.44, 5, 8));
+
+  const botCentralMastGeo = trackGeo(new THREE.CylinderGeometry(0.22, 0.27, 1.55, 16));
+  const botHydraulicRamGeo = trackGeo(new THREE.CylinderGeometry(0.075, 0.085, 1.52, 12));
+  const umbilicalCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.34, 0.1, -0.22),
+    new THREE.Vector3(-0.46, 0.55, -0.34),
+    new THREE.Vector3(-0.38, 1.05, -0.3),
+    new THREE.Vector3(-0.26, 1.48, -0.18),
+  ]);
+  const botUmbilicalGeo = trackGeo(new THREE.TubeGeometry(umbilicalCurve, 16, 0.045, 8, false));
+
+  const botTorsoPts = [
+    new THREE.Vector2(0.001, 0.0),
+    new THREE.Vector2(0.46, 0.06),
+    new THREE.Vector2(0.64, 0.34),
+    new THREE.Vector2(0.76, 0.72),
+    new THREE.Vector2(0.74, 1.06),
+    new THREE.Vector2(0.56, 1.24),
+    new THREE.Vector2(0.3, 1.3),
+    new THREE.Vector2(0.001, 1.32),
+  ];
+  const botTorsoShellGeo = trackGeo(new THREE.LatheGeometry(botTorsoPts, 20));
+  botTorsoShellGeo.scale(1.06, 1.0, 0.78);
+
+  const botChestCoreRingGeo = trackGeo(new THREE.TorusGeometry(0.22, 0.042, 10, 22));
+  const botChestCoreDiscGeo = trackGeo(new THREE.CircleGeometry(0.18, 18));
+  const botShoulderPauldronGeo = trackGeo(
+    new THREE.SphereGeometry(0.32, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56)
+  );
+  const botTurbineExhaustGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 14));
+
+  const botHeadPts = [
+    new THREE.Vector2(0.001, -0.24),
+    new THREE.Vector2(0.26, -0.22),
+    new THREE.Vector2(0.38, -0.06),
+    new THREE.Vector2(0.4, 0.14),
+    new THREE.Vector2(0.31, 0.3),
+    new THREE.Vector2(0.14, 0.38),
+    new THREE.Vector2(0.001, 0.4),
+  ];
+  const botHeadDomeGeo = trackGeo(new THREE.LatheGeometry(botHeadPts, 20));
+  botHeadDomeGeo.scale(1.06, 1.0, 0.94);
+
+  const botCurvedVisorGeo = trackGeo(
+    new THREE.CylinderGeometry(0.415, 0.405, 0.23, 18, 1, true, -0.92, 1.84)
+  );
+  const botOpticLensGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 0.05, 14));
+  botOpticLensGeo.rotateX(Math.PI / 2);
+  const botOpticRingGeo = trackGeo(new THREE.TorusGeometry(0.075, 0.015, 8, 16));
+  const botAntennaGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.028, 0.42, 8));
+  const botLidarDrumGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.18, 0.18, 16));
+  const botLidarLensGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.36, 10));
+  botLidarLensGeo.rotateZ(Math.PI / 2);
+
+  const botJointSphereGeo = trackGeo(new THREE.SphereGeometry(0.175, 14, 12));
+  const botServoRingGeo = trackGeo(new THREE.TorusGeometry(0.185, 0.025, 8, 18));
+  const botUpperArmGeo = trackGeo(createSculptedLimbGeometry(0.14, 0.125, 0.105, 0.78, 0.45, 14));
+  const botForearmGeo = trackGeo(createSculptedLimbGeometry(0.118, 0.11, 0.088, 0.74, 0.42, 14));
+  const botPistonRodGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.62, 8));
+  const botWristRingGeo = trackGeo(new THREE.TorusGeometry(0.115, 0.026, 8, 16));
+
+  const clawCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.09, -0.14, 0),
+    new THREE.Vector3(0.03, -0.32, 0),
+  ]);
+  const botClawFingerGeo = trackGeo(new THREE.TubeGeometry(clawCurve, 10, 0.026, 8, false));
+
+  const botScanFanGeo = trackGeo(new THREE.ConeGeometry(1.15, 2.8, 18, 1, true));
+  const botShadowGeo = trackGeo(new THREE.PlaneGeometry(3.2, 3.2));
+
+  const createRobotRig = (name: string, scale = 1.0): SculptedRobotParts => {
+    const root = new THREE.Group();
+    root.name = name;
+    if (scale !== 1.0) {
+      root.scale.setScalar(scale);
+    }
+
+    const shadow = new THREE.Mesh(botShadowGeo, shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.018;
+    root.add(shadow);
+
+    const eyeMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 2.2,
+        roughness: 0.15,
+      })
+    );
+
+    const hull = new THREE.Mesh(botHullGeo, botCarbonDarkMat);
+    hull.position.y = 0.48;
+    hull.castShadow = !isSoftwareGl;
+    hull.receiveShadow = true;
+    root.add(hull);
+
+    const bumper = new THREE.Mesh(botBumperRingGeo, botAccentMat);
+    bumper.rotation.x = Math.PI / 2;
+    bumper.position.y = 0.36;
+    root.add(bumper);
+
+    const underglow = new THREE.Mesh(botUnderglowRingGeo, eyeMat);
+    underglow.rotation.x = Math.PI / 2;
+    underglow.position.y = 0.28;
+    root.add(underglow);
+
+    const turretCollar = new THREE.Mesh(botTurretCollarGeo, botTitaniumMat);
+    turretCollar.position.y = 0.74;
+    root.add(turretCollar);
+
+    const wheels: THREE.Object3D[] = [];
+    const wheelOffsets: Array<[number, number]> = [
+      [-0.92, 0.62],
+      [0.92, 0.62],
+      [-0.92, -0.62],
+      [0.92, -0.62],
+    ];
+    wheelOffsets.forEach(([wx, wz]) => {
+      const susp = new THREE.Mesh(botSuspensionArmGeo, botTitaniumMat);
+      susp.position.set(wx * 0.72, 0.42, wz * 0.85);
+      susp.rotation.z = wx > 0 ? -0.7 : 0.7;
+      root.add(susp);
+
+      const wGroup = new THREE.Group();
+      wGroup.position.set(wx, 0.36, wz);
+      wGroup.add(new THREE.Mesh(botTireGeo, botTireRubberMat));
+      wGroup.add(new THREE.Mesh(botWheelRimGeo, botTitaniumMat));
+      const glowRing = new THREE.Mesh(botWheelGlowRingGeo, eyeMat);
+      glowRing.position.x = wx > 0 ? 0.13 : -0.13;
+      wGroup.add(glowRing);
+      root.add(wGroup);
+      wheels.push(wGroup);
+    });
+
+    const mast = new THREE.Group();
+    mast.position.set(0, 0.76, 0);
+    const centralMast = new THREE.Mesh(botCentralMastGeo, botCarbonDarkMat);
+    centralMast.position.y = 0.72;
+    mast.add(centralMast);
+
+    for (const rx of [-0.28, 0.28]) {
+      const ram = new THREE.Mesh(botHydraulicRamGeo, botTitaniumMat);
+      ram.position.set(rx, 0.72, -0.06);
+      mast.add(ram);
+    }
+    mast.add(new THREE.Mesh(botUmbilicalGeo, botAccentMat));
+    root.add(mast);
+
+    const upperBody = new THREE.Group();
+    upperBody.position.set(0, 1.38, 0);
+    mast.add(upperBody);
+
+    const torsoShell = new THREE.Mesh(botTorsoShellGeo, botCeramicWhiteMat);
+    torsoShell.castShadow = !isSoftwareGl;
+    upperBody.add(torsoShell);
+
+    const coreRing = new THREE.Mesh(botChestCoreRingGeo, botTitaniumMat);
+    coreRing.position.set(0, 0.76, 0.56);
+    upperBody.add(coreRing);
+
+    const coreDisc = new THREE.Mesh(botChestCoreDiscGeo, botCoreGlowMat);
+    coreDisc.position.set(0, 0.76, 0.57);
+    upperBody.add(coreDisc);
+
+    for (const ex of [-0.32, 0.32]) {
+      const exh = new THREE.Mesh(botTurbineExhaustGeo, botCarbonDarkMat);
+      exh.rotation.x = Math.PI / 2;
+      exh.position.set(ex, 0.78, -0.58);
+      upperBody.add(exh);
+    }
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.58, 0.04);
+    upperBody.add(head);
+
+    const headDome = new THREE.Mesh(botHeadDomeGeo, botCeramicWhiteMat);
+    headDome.castShadow = !isSoftwareGl;
+    head.add(headDome);
+
+    const visor = new THREE.Mesh(botCurvedVisorGeo, botObsidianVisorMat);
+    visor.position.set(0, 0.02, 0.01);
+    head.add(visor);
+
+    for (const ex of [-0.15, 0.15]) {
+      const lens = new THREE.Mesh(botOpticLensGeo, eyeMat);
+      lens.position.set(ex, 0.02, 0.37);
+      head.add(lens);
+      const ring = new THREE.Mesh(botOpticRingGeo, botTitaniumMat);
+      ring.position.set(ex, 0.02, 0.39);
+      head.add(ring);
+    }
+
+    for (const ax of [-0.32, 0.32]) {
+      const ant = new THREE.Mesh(botAntennaGeo, botTitaniumMat);
+      ant.position.set(ax, 0.42, -0.12);
+      ant.rotation.z = ax > 0 ? -0.18 : 0.18;
+      head.add(ant);
+    }
+
+    const lidar = new THREE.Group();
+    lidar.position.set(0, 0.46, 0);
+    lidar.add(new THREE.Mesh(botLidarDrumGeo, botCarbonDarkMat));
+    lidar.add(new THREE.Mesh(botLidarLensGeo, eyeMat));
+    head.add(lidar);
+
+    const buildRobotArm = (side: -1 | 1) => {
+      const arm = new THREE.Group();
+      arm.position.set(side * 0.88, 0.96, 0.04);
+      upperBody.add(arm);
+
+      const pauldron = new THREE.Mesh(botShoulderPauldronGeo, botAccentMat);
+      pauldron.position.set(side * 0.06, 0.08, 0);
+      pauldron.rotation.z = -side * 0.42;
+      arm.add(pauldron);
+
+      arm.add(new THREE.Mesh(botJointSphereGeo, botCarbonDarkMat));
+      const sRing = new THREE.Mesh(botServoRingGeo, eyeMat);
+      sRing.rotation.y = Math.PI / 2;
+      arm.add(sRing);
+
+      const uLimb = new THREE.Mesh(botUpperArmGeo, botCarbonDarkMat);
+      uLimb.castShadow = !isSoftwareGl;
+      arm.add(uLimb);
+
+      const uPiston = new THREE.Mesh(botPistonRodGeo, botTitaniumMat);
+      uPiston.position.set(side * 0.11, -0.38, -0.06);
+      arm.add(uPiston);
+
+      const forearm = new THREE.Group();
+      forearm.position.set(0, -0.78, 0);
+      arm.add(forearm);
+
+      forearm.add(new THREE.Mesh(botJointSphereGeo, botTitaniumMat));
+      const fLimb = new THREE.Mesh(botForearmGeo, botCeramicWhiteMat);
+      forearm.add(fLimb);
+
+      const wrist = new THREE.Group();
+      wrist.position.set(0, -0.76, 0);
+      const wRing = new THREE.Mesh(botWristRingGeo, eyeMat);
+      wRing.rotation.x = Math.PI / 2;
+      wrist.add(wRing);
+
+      for (let f = 0; f < 3; f++) {
+        const fingerHolder = new THREE.Group();
+        fingerHolder.rotation.y = (f / 3) * Math.PI * 2;
+        const finger = new THREE.Mesh(botClawFingerGeo, botTitaniumMat);
+        finger.position.set(0.05, 0, 0);
+        fingerHolder.add(finger);
+        wrist.add(fingerHolder);
+      }
+      forearm.add(wrist);
+
+      return { arm, forearm };
+    };
+
+    const leftBotArm = buildRobotArm(-1);
+    const rightBotArm = buildRobotArm(1);
+
+    const scanFanMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const scanFan = new THREE.Mesh(botScanFanGeo, scanFanMat);
+    scanFan.rotation.x = -Math.PI / 2;
+    scanFan.scale.set(1.45, 1.0, 0.14);
+    scanFan.position.set(0, 0.78, 1.95);
+    upperBody.add(scanFan);
+
+    return {
+      root,
+      wheels,
+      mast,
+      upperBody,
+      head,
+      lidar,
+      armL: leftBotArm.arm,
+      forearmL: leftBotArm.forearm,
+      armR: rightBotArm.arm,
+      forearmR: rightBotArm.forearm,
+      eyeMat,
+      scanFan,
+      scanFanMat,
+    };
+  };
+
+  return { createRobotRig };
+}
+
+/**
+ * Builds tower-scale, studio-sculpted Men & Women Engineers (~3.55–3.80 units tall)
+ * and Precision Industrial Maintenance Robots (~3.8–4.8 units tall).
+ */
+export function buildServerCrewAndRobots(
+  seatAnchors: WorkstationSeatAnchor[],
+  initialNodeAngles: number[],
+  initialRingRadius: number,
+  contactShadowTex: THREE.Texture,
+  isSoftwareGl: boolean
+): ServerCrewAndRobotsRig {
+  const group = new THREE.Group();
+  group.name = 'server_personnel_and_robots';
+
+  let nodeAngles = [...initialNodeAngles];
+  let ringRadius = initialRingRadius;
+
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  const {
+    createHumanActorSlot,
+    prepareSkinnedPlyBase,
+    attachPlyTechnicianToSlot,
+  } = createPlyTechnicianKit(trackGeo, trackMat, contactShadowTex, isSoftwareGl);
+
   // ============================================================================
   // 2. SPAWN 6 TOWER-SCALE SEATED NOC TECHNICIANS (3 WOMEN + 3 MEN AT THE 6 DESKS!)
   // ============================================================================
@@ -980,17 +1528,12 @@ export function buildServerCrewAndRobots(
     });
   });
 
-  // Load /models/sloyd-human.ply once asynchronously & populate all 10 technician slots!
+  // Load /models/sloyd-human.ply once asynchronously (shared across rooms!) & populate all 10 technician slots!
   let disposed = false;
-  const plyLoader = new PLYLoader();
-  plyLoader.load(
-    '/models/sloyd-human.ply',
-    (rawGeo) => {
-      if (disposed) {
-        rawGeo.dispose();
-        return;
-      }
-      const skinnedBase = trackGeo(prepareSkinnedPlyBase(rawGeo));
+  void loadSharedSloydHumanRaw()
+    .then((rawGeo) => {
+      if (disposed) return;
+      const skinnedBase = trackGeo(prepareSkinnedPlyBase(rawGeo.clone()));
 
       seatedOperators.forEach((op, idx) => {
         const anchor = seatAnchors[idx];
@@ -1012,140 +1555,21 @@ export function buildServerCrewAndRobots(
           isSeated: false,
         });
       });
-    },
-    undefined,
-    (err) => {
+    })
+    .catch((err) => {
       console.error('Failed to load sloyd-human.ply technician model:', err);
-    }
-  );
+    });
 
   // ============================================================================
   // 4. SPAWN 4 TOWER-SCALE PRECISION SCULPTED MAINTENANCE ROBOTS (~3.9–4.8 TALL!)
   // ============================================================================
-  const botCeramicWhiteMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xe8eef6, roughness: 0.26, metalness: 0.24 })
+  const { createRobotRig } = createSculptedRobotKit(
+    trackGeo,
+    trackMat,
+    contactShadowTex,
+    isSoftwareGl,
+    0xe59f10
   );
-  const botCarbonDarkMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x19202c, roughness: 0.42, metalness: 0.72 })
-  );
-  const botTitaniumMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xadb7c5, roughness: 0.24, metalness: 0.88 })
-  );
-  const botSafetyAmberMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xe59f10, roughness: 0.44, metalness: 0.24 })
-  );
-  const botObsidianVisorMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x070b14, roughness: 0.08, metalness: 0.88 })
-  );
-  const botTireRubberMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x141820, roughness: 0.85, metalness: 0.06 })
-  );
-  const botCoreGlowMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x10b981,
-      emissive: 0x10b981,
-      emissiveIntensity: 1.7,
-      roughness: 0.18,
-    })
-  );
-
-  // ZERO BOXES! All chamfered octagons, sculpted LatheGeometry shells & TubeGeometry actuators!
-  const botHullGeo = trackGeo(createChamferedOctagonGeometry(1.12, 0.38, 0.075));
-  const botBumperRingGeo = trackGeo(new THREE.TorusGeometry(1.14, 0.072, 10, 24));
-  const botUnderglowRingGeo = trackGeo(new THREE.TorusGeometry(1.06, 0.032, 8, 24));
-  const botTurretCollarGeo = trackGeo(new THREE.CylinderGeometry(0.54, 0.72, 0.26, 18));
-
-  // Sculpted LatheGeometry Heavy Omni-Wheel Tire + Machined Hub + Glow Rim
-  const tirePts = [
-    new THREE.Vector2(0.18, -0.14),
-    new THREE.Vector2(0.32, -0.14),
-    new THREE.Vector2(0.36, -0.09),
-    new THREE.Vector2(0.36, 0.09),
-    new THREE.Vector2(0.32, 0.14),
-    new THREE.Vector2(0.18, 0.14),
-  ];
-  const botTireGeo = trackGeo(new THREE.LatheGeometry(tirePts, 20));
-  botTireGeo.rotateZ(Math.PI / 2);
-  const botWheelRimGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.2, 0.24, 14));
-  botWheelRimGeo.rotateZ(Math.PI / 2);
-  const botWheelGlowRingGeo = trackGeo(new THREE.TorusGeometry(0.21, 0.022, 8, 18));
-  botWheelGlowRingGeo.rotateY(Math.PI / 2);
-  const botSuspensionArmGeo = trackGeo(new THREE.CapsuleGeometry(0.068, 0.44, 5, 8));
-
-  // Twin Chrome Telescoping Hydraulic Rams + Armored Umbilical Conduit
-  const botCentralMastGeo = trackGeo(new THREE.CylinderGeometry(0.22, 0.27, 1.55, 16));
-  const botHydraulicRamGeo = trackGeo(new THREE.CylinderGeometry(0.075, 0.085, 1.52, 12));
-  const umbilicalCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.34, 0.1, -0.22),
-    new THREE.Vector3(-0.46, 0.55, -0.34),
-    new THREE.Vector3(-0.38, 1.05, -0.3),
-    new THREE.Vector3(-0.26, 1.48, -0.18),
-  ]);
-  const botUmbilicalGeo = trackGeo(new THREE.TubeGeometry(umbilicalCurve, 16, 0.045, 8, false));
-
-  // Sculpted Aerospace Rounded-Armor Torso Core (LatheGeometry!)
-  const botTorsoPts = [
-    new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(0.46, 0.06),
-    new THREE.Vector2(0.64, 0.34),
-    new THREE.Vector2(0.76, 0.72),
-    new THREE.Vector2(0.74, 1.06),
-    new THREE.Vector2(0.56, 1.24),
-    new THREE.Vector2(0.3, 1.3),
-    new THREE.Vector2(0.001, 1.32),
-  ];
-  const botTorsoShellGeo = trackGeo(new THREE.LatheGeometry(botTorsoPts, 20));
-  botTorsoShellGeo.scale(1.06, 1.0, 0.78);
-
-  const botChestCoreRingGeo = trackGeo(new THREE.TorusGeometry(0.22, 0.042, 10, 22));
-  const botChestCoreDiscGeo = trackGeo(new THREE.CircleGeometry(0.18, 18));
-  const botShoulderPauldronGeo = trackGeo(
-    new THREE.SphereGeometry(0.32, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56)
-  );
-  const botTurbineExhaustGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 14));
-
-  // Curved Aerodynamic Sensor Head (LatheGeometry dome + curved wraparound obsidian visor!)
-  const botHeadPts = [
-    new THREE.Vector2(0.001, -0.24),
-    new THREE.Vector2(0.26, -0.22),
-    new THREE.Vector2(0.38, -0.06),
-    new THREE.Vector2(0.4, 0.14),
-    new THREE.Vector2(0.31, 0.3),
-    new THREE.Vector2(0.14, 0.38),
-    new THREE.Vector2(0.001, 0.4),
-  ];
-  const botHeadDomeGeo = trackGeo(new THREE.LatheGeometry(botHeadPts, 20));
-  botHeadDomeGeo.scale(1.06, 1.0, 0.94);
-
-  const botCurvedVisorGeo = trackGeo(
-    new THREE.CylinderGeometry(0.415, 0.405, 0.23, 18, 1, true, -0.92, 1.84)
-  );
-  const botOpticLensGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 0.05, 14));
-  botOpticLensGeo.rotateX(Math.PI / 2);
-  const botOpticRingGeo = trackGeo(new THREE.TorusGeometry(0.075, 0.015, 8, 16));
-  const botAntennaGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.028, 0.42, 8));
-  const botLidarDrumGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.18, 0.18, 16));
-  const botLidarLensGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.36, 10));
-  botLidarLensGeo.rotateZ(Math.PI / 2);
-
-  // Precision 4-Joint Industrial Servo Manipulator Arms
-  const botJointSphereGeo = trackGeo(new THREE.SphereGeometry(0.175, 14, 12));
-  const botServoRingGeo = trackGeo(new THREE.TorusGeometry(0.185, 0.025, 8, 18));
-  const botUpperArmGeo = trackGeo(createSculptedLimbGeometry(0.14, 0.125, 0.105, 0.78, 0.45, 14));
-  const botForearmGeo = trackGeo(createSculptedLimbGeometry(0.118, 0.11, 0.088, 0.74, 0.42, 14));
-  const botPistonRodGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.62, 8));
-  const botWristRingGeo = trackGeo(new THREE.TorusGeometry(0.115, 0.026, 8, 16));
-
-  // Curved 3-Finger Precision Mechanical Claw Finger (TubeGeometry!)
-  const clawCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.09, -0.14, 0),
-    new THREE.Vector3(0.03, -0.32, 0),
-  ]);
-  const botClawFingerGeo = trackGeo(new THREE.TubeGeometry(clawCurve, 10, 0.026, 8, false));
-
-  const botScanFanGeo = trackGeo(new THREE.ConeGeometry(1.15, 2.8, 18, 1, true));
-  const botShadowGeo = trackGeo(new THREE.PlaneGeometry(3.2, 3.2));
 
   const buildMaintenanceRobot = (
     code: string,
@@ -1153,241 +1577,14 @@ export function buildServerCrewAndRobots(
     initAngle: number,
     phase: number
   ): MaintenanceRobotActor => {
-    const root = new THREE.Group();
-    root.name = `maintenance_robot_${code}`;
-
-    // Contact Shadow Disc
-    const shadow = new THREE.Mesh(botShadowGeo, shadowMat);
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.018;
-    root.add(shadow);
-
-    // Per-bot reactive eye/scanner material
-    const eyeMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x38bdf8,
-        emissiveIntensity: 2.2,
-        roughness: 0.15,
-      })
-    );
-
-    // 1. Chamfered Octagonal Omni-Drive Chassis + Suspension Pods + 4 Heavy Wheels
-    const hull = new THREE.Mesh(botHullGeo, botCarbonDarkMat);
-    hull.position.y = 0.48;
-    hull.castShadow = !isSoftwareGl;
-    hull.receiveShadow = true;
-    root.add(hull);
-
-    const bumper = new THREE.Mesh(botBumperRingGeo, botSafetyAmberMat);
-    bumper.rotation.x = Math.PI / 2;
-    bumper.position.y = 0.36;
-    root.add(bumper);
-
-    const underglow = new THREE.Mesh(botUnderglowRingGeo, eyeMat);
-    underglow.rotation.x = Math.PI / 2;
-    underglow.position.y = 0.28;
-    root.add(underglow);
-
-    const turretCollar = new THREE.Mesh(botTurretCollarGeo, botTitaniumMat);
-    turretCollar.position.y = 0.74;
-    root.add(turretCollar);
-
-    const wheels: THREE.Object3D[] = [];
-    const wheelOffsets: Array<[number, number]> = [
-      [-0.92, 0.62],
-      [0.92, 0.62],
-      [-0.92, -0.62],
-      [0.92, -0.62],
-    ];
-    wheelOffsets.forEach(([wx, wz]) => {
-      // Angled suspension wishbone connecting chassis to wheel hub
-      const susp = new THREE.Mesh(botSuspensionArmGeo, botTitaniumMat);
-      susp.position.set(wx * 0.72, 0.42, wz * 0.85);
-      susp.rotation.z = wx > 0 ? -0.7 : 0.7;
-      root.add(susp);
-
-      const wGroup = new THREE.Group();
-      wGroup.position.set(wx, 0.36, wz);
-      wGroup.add(new THREE.Mesh(botTireGeo, botTireRubberMat));
-      wGroup.add(new THREE.Mesh(botWheelRimGeo, botTitaniumMat));
-      const glowRing = new THREE.Mesh(botWheelGlowRingGeo, eyeMat);
-      glowRing.position.x = wx > 0 ? 0.13 : -0.13;
-      wGroup.add(glowRing);
-      root.add(wGroup);
-      wheels.push(wGroup);
-    });
-
-    // 2. Twin-Ram Telescoping Hydraulic Spine + Armored Umbilical Hose
-    const mast = new THREE.Group();
-    mast.position.set(0, 0.76, 0);
-    const centralMast = new THREE.Mesh(botCentralMastGeo, botCarbonDarkMat);
-    centralMast.position.y = 0.72;
-    mast.add(centralMast);
-
-    for (const rx of [-0.28, 0.28]) {
-      const ram = new THREE.Mesh(botHydraulicRamGeo, botTitaniumMat);
-      ram.position.set(rx, 0.72, -0.06);
-      mast.add(ram);
-    }
-    mast.add(new THREE.Mesh(botUmbilicalGeo, botSafetyAmberMat));
-    root.add(mast);
-
-    // 3. Sculpted Aerospace Torso Core (elevates from y ≈ 2.1 up to y ≈ 3.1 + head up to 4.7!)
-    const upperBody = new THREE.Group();
-    upperBody.position.set(0, 1.38, 0);
-    mast.add(upperBody);
-
-    const torsoShell = new THREE.Mesh(botTorsoShellGeo, botCeramicWhiteMat);
-    torsoShell.castShadow = !isSoftwareGl;
-    upperBody.add(torsoShell);
-
-    // Glowing Circular Chest Telemetry Reactor Core
-    const coreRing = new THREE.Mesh(botChestCoreRingGeo, botTitaniumMat);
-    coreRing.position.set(0, 0.76, 0.56);
-    upperBody.add(coreRing);
-
-    const coreDisc = new THREE.Mesh(botChestCoreDiscGeo, botCoreGlowMat);
-    coreDisc.position.set(0, 0.76, 0.57);
-    upperBody.add(coreDisc);
-
-    // Rear Dual Turbine Exhaust Cooling Shrouds
-    for (const ex of [-0.32, 0.32]) {
-      const exh = new THREE.Mesh(botTurbineExhaustGeo, botCarbonDarkMat);
-      exh.rotation.x = Math.PI / 2;
-      exh.position.set(ex, 0.78, -0.58);
-      upperBody.add(exh);
-    }
-
-    // 4. Aerodynamic Sensor Head + Wraparound Obsidian Visor + Spinning Dual-Lens LiDAR
-    const head = new THREE.Group();
-    head.position.set(0, 1.58, 0.04);
-    upperBody.add(head);
-
-    const headDome = new THREE.Mesh(botHeadDomeGeo, botCeramicWhiteMat);
-    headDome.castShadow = !isSoftwareGl;
-    head.add(headDome);
-
-    const visor = new THREE.Mesh(botCurvedVisorGeo, botObsidianVisorMat);
-    visor.position.set(0, 0.02, 0.01);
-    head.add(visor);
-
-    for (const ex of [-0.15, 0.15]) {
-      const lens = new THREE.Mesh(botOpticLensGeo, eyeMat);
-      lens.position.set(ex, 0.02, 0.37);
-      head.add(lens);
-      const ring = new THREE.Mesh(botOpticRingGeo, botTitaniumMat);
-      ring.position.set(ex, 0.02, 0.39);
-      head.add(ring);
-    }
-
-    // Dual Telemetry Comms Antennas
-    for (const ax of [-0.32, 0.32]) {
-      const ant = new THREE.Mesh(botAntennaGeo, botTitaniumMat);
-      ant.position.set(ax, 0.42, -0.12);
-      ant.rotation.z = ax > 0 ? -0.18 : 0.18;
-      head.add(ant);
-    }
-
-    // Spinning Top Precision LiDAR Dome
-    const lidar = new THREE.Group();
-    lidar.position.set(0, 0.46, 0);
-    lidar.add(new THREE.Mesh(botLidarDrumGeo, botCarbonDarkMat));
-    lidar.add(new THREE.Mesh(botLidarLensGeo, eyeMat));
-    head.add(lidar);
-
-    // 5. Dual Precision 4-Joint Industrial Servo Manipulator Arms
-    const buildRobotArm = (side: -1 | 1) => {
-      const arm = new THREE.Group();
-      arm.position.set(side * 0.88, 0.96, 0.04);
-      upperBody.add(arm);
-
-      // Sculpted armored shoulder pauldron + rotary servo actuator
-      const pauldron = new THREE.Mesh(botShoulderPauldronGeo, botSafetyAmberMat);
-      pauldron.position.set(side * 0.06, 0.08, 0);
-      pauldron.rotation.z = -side * 0.42;
-      arm.add(pauldron);
-
-      arm.add(new THREE.Mesh(botJointSphereGeo, botCarbonDarkMat));
-      const sRing = new THREE.Mesh(botServoRingGeo, eyeMat);
-      sRing.rotation.y = Math.PI / 2;
-      arm.add(sRing);
-
-      const uLimb = new THREE.Mesh(botUpperArmGeo, botCarbonDarkMat);
-      uLimb.castShadow = !isSoftwareGl;
-      arm.add(uLimb);
-
-      const uPiston = new THREE.Mesh(botPistonRodGeo, botTitaniumMat);
-      uPiston.position.set(side * 0.11, -0.38, -0.06);
-      arm.add(uPiston);
-
-      const forearm = new THREE.Group();
-      forearm.position.set(0, -0.78, 0);
-      arm.add(forearm);
-
-      forearm.add(new THREE.Mesh(botJointSphereGeo, botTitaniumMat));
-      const fLimb = new THREE.Mesh(botForearmGeo, botCeramicWhiteMat);
-      forearm.add(fLimb);
-
-      // Articulated Glowing Maintenance Wrist Gimbal + 3 Curved Servo Fingers!
-      const wrist = new THREE.Group();
-      wrist.position.set(0, -0.76, 0);
-      const wRing = new THREE.Mesh(botWristRingGeo, eyeMat);
-      wRing.rotation.x = Math.PI / 2;
-      wrist.add(wRing);
-
-      for (let f = 0; f < 3; f++) {
-        const fingerHolder = new THREE.Group();
-        fingerHolder.rotation.y = (f / 3) * Math.PI * 2;
-        const finger = new THREE.Mesh(botClawFingerGeo, botTitaniumMat);
-        finger.position.set(0.05, 0, 0);
-        fingerHolder.add(finger);
-        wrist.add(fingerHolder);
-      }
-      forearm.add(wrist);
-
-      return { arm, forearm };
-    };
-
-    const leftBotArm = buildRobotArm(-1);
-    const rightBotArm = buildRobotArm(1);
-
-    // 6. Volumetric Holographic Diagnostic Laser Scan Fan
-    const scanFanMat = trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    const scanFan = new THREE.Mesh(botScanFanGeo, scanFanMat);
-    scanFan.rotation.x = -Math.PI / 2;
-    scanFan.scale.set(1.45, 1.0, 0.14);
-    scanFan.position.set(0, 0.78, 1.95);
-    upperBody.add(scanFan);
-
+    const rig = createRobotRig(`maintenance_robot_${code}`, 1.0);
     const startR = zone === 'inner' ? 5.75 : ringRadius + 3.65;
-    root.position.set(Math.cos(initAngle) * startR, 0, Math.sin(initAngle) * startR);
-    group.add(root);
+    rig.root.position.set(Math.cos(initAngle) * startR, 0, Math.sin(initAngle) * startR);
+    group.add(rig.root);
 
     return {
       code,
-      root,
-      wheels,
-      mast,
-      upperBody,
-      head,
-      lidar,
-      armL: leftBotArm.arm,
-      forearmL: leftBotArm.forearm,
-      armR: rightBotArm.arm,
-      forearmR: rightBotArm.forearm,
-      eyeMat,
-      scanFan,
-      scanFanMat,
+      ...rig,
       zone,
       angle: initAngle,
       radius: startR,

@@ -10,6 +10,7 @@ import { Button } from './components/ui/button';
 import { Card } from './components/ui/card';
 import { AlertFill, RefreshFill } from './components/ui/filled-icons';
 import { TooltipProvider } from './components/ui/tooltip';
+import { DbTelemetryEngine } from './engine/DbTelemetryEngine';
 import { HandGestureController } from './engine/HandGestureController';
 import { RouterSimulation } from './engine/RouterSimulation';
 import { SoundEngine } from './engine/SoundEngine';
@@ -18,6 +19,10 @@ import {
   AudioChannelConfig,
   CameraMode,
   CameraPreset,
+  DbAdapterConfig,
+  DbClusterSummary,
+  DbQueryLogEntry,
+  DbShardNodeState,
   HandTrackingFrame,
   HandTrackingStatus,
   ProjectedLabel,
@@ -48,12 +53,16 @@ const EMPTY_HAND_FRAME: HandTrackingFrame = {
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const simRef = useRef<RouterSimulation | null>(null);
+  const dbRef = useRef<DbTelemetryEngine | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
   const sceneRef = useRef<RouterSceneController | null>(null);
   const handCtrlRef = useRef<HandGestureController | null>(null);
 
   if (!simRef.current) {
     simRef.current = new RouterSimulation();
+  }
+  if (!dbRef.current) {
+    dbRef.current = new DbTelemetryEngine();
   }
   if (!soundRef.current) {
     soundRef.current = new SoundEngine();
@@ -82,6 +91,12 @@ export default function App() {
   );
   const [logs, setLogs] = useState<RequestLogEntry[]>(() => [...simRef.current!.logs]);
   const [summary, setSummary] = useState<RouterSummary>(() => simRef.current!.getSummary());
+  const [dbSummary, setDbSummary] = useState<DbClusterSummary>(() => dbRef.current!.getSummary());
+  const [dbShards, setDbShards] = useState<DbShardNodeState[]>(() =>
+    dbRef.current!.shards.map((s) => ({ ...s }))
+  );
+  const [dbQueries, setDbQueries] = useState<DbQueryLogEntry[]>(() => [...dbRef.current!.queries]);
+  const [dbConfig, setDbConfig] = useState<DbAdapterConfig>(() => dbRef.current!.getConfig());
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -138,12 +153,13 @@ export default function App() {
   useEffect(() => {
     const container = canvasMountRef.current;
     const sim = simRef.current!;
+    const dbEngine = dbRef.current!;
     const sound = soundRef.current!;
     if (!container) return;
 
     let controller: RouterSceneController | null = null;
     try {
-      controller = new RouterSceneController(container, sim, sound, {
+      controller = new RouterSceneController(container, sim, dbEngine, sound, {
         onSelectEntity: (id) => setSelectedId(id),
         onHoverEntity: (id) => setHoveredId(id),
         onLabelsUpdate: (nextLabels) => setLabels(nextLabels),
@@ -163,6 +179,13 @@ export default function App() {
       setNodes(liveNodes.map((n) => ({ ...n })));
       setLogs([...sim.logs]);
       setSummary(sim.getSummary());
+    });
+
+    const unsubDb = dbEngine.subscribe(() => {
+      setDbSummary(dbEngine.getSummary());
+      setDbShards(dbEngine.shards.map((s) => ({ ...s })));
+      setDbQueries([...dbEngine.queries]);
+      setDbConfig(dbEngine.getConfig());
     });
 
     const extractControlLabel = (el: HTMLElement): string => {
@@ -254,10 +277,14 @@ export default function App() {
       setNodes(sim.nodes.map((n) => ({ ...n })));
       setLogs([...sim.logs]);
       setSummary(sim.getSummary());
+      setDbSummary(dbEngine.getSummary());
+      setDbShards(dbEngine.shards.map((s) => ({ ...s })));
+      setDbQueries([...dbEngine.queries]);
     }, 250);
 
     return () => {
       unsubTopology();
+      unsubDb();
       window.clearInterval(uiTimer);
       if (clickFlashTimerRef.current) window.clearTimeout(clickFlashTimerRef.current);
       clearHandUiHover();
@@ -265,6 +292,7 @@ export default function App() {
       handCtrlRef.current = null;
       controller?.dispose();
       sceneRef.current = null;
+      dbEngine.dispose();
       sim.dispose();
       sound.dispose();
     };
@@ -329,6 +357,9 @@ export default function App() {
       } else if (e.key === '4') {
         sceneRef.current?.setCameraPreset('low-angle');
         setControls((prev) => ({ ...prev, cameraPreset: 'low-angle' }));
+      } else if (e.key === '5') {
+        sceneRef.current?.setCameraPreset('db-vault');
+        setControls((prev) => ({ ...prev, cameraPreset: 'db-vault' }));
       } else if (e.key === '+' || e.key === '=') {
         sceneRef.current?.zoomByStep('in');
       } else if (e.key === '-' || e.key === '_') {
@@ -524,17 +555,32 @@ export default function App() {
     sceneRef.current?.setExternalHoverEntity(id);
   }, []);
 
+  const handleConfigureDbAdapter = useCallback((cfg: DbAdapterConfig) => {
+    dbRef.current?.configureAdapter(cfg);
+    if (dbRef.current) {
+      setDbConfig(dbRef.current.getConfig());
+      setDbSummary(dbRef.current.getSummary());
+    }
+  }, []);
+
   const snappedTargetLabel =
     handSnappedId === 'router'
       ? 'Swarm Main Router'
       : handSnappedId === 'switchboard'
         ? 'Room Lights Switchboard'
-        : handSnappedId
-          ? (() => {
-              const n = nodes.find((node) => node.id === handSnappedId);
-              return n ? `${n.code} · ${n.name}` : null;
-            })()
-          : null;
+        : handSnappedId === 'db-cluster'
+          ? 'Exascale DB Vault'
+          : handSnappedId && handSnappedId.startsWith('db-exa-')
+            ? (() => {
+                const s = dbShards.find((sh) => sh.id === handSnappedId);
+                return s ? `${s.code} · ${s.name}` : null;
+              })()
+            : handSnappedId
+              ? (() => {
+                  const n = nodes.find((node) => node.id === handSnappedId);
+                  return n ? `${n.code} · ${n.name}` : null;
+                })()
+              : null;
 
   return (
     <TooltipProvider>
@@ -647,6 +693,8 @@ export default function App() {
           controls={controls}
           nodes={nodes}
           summary={summary}
+          dbSummary={dbSummary}
+          dbShards={dbShards}
           selectedId={selectedId}
           collapsed={dockCollapsed}
           handStatus={handStatus}
@@ -683,6 +731,11 @@ export default function App() {
           summary={summary}
           nodes={nodes}
           logs={logs}
+          dbSummary={dbSummary}
+          dbShards={dbShards}
+          dbQueries={dbQueries}
+          dbConfig={dbConfig}
+          onConfigureDbAdapter={handleConfigureDbAdapter}
           onSelectScreen={setFullscreenScreenId}
           onFocus3D={handleFocusEntity}
           onReconnect={handleReconnect}

@@ -40,11 +40,19 @@ function mulberry32(seed: number) {
   };
 }
 
-function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function makeCanvas(
+  w: number,
+  h: number,
+  logicalW = w,
+  logicalH = h
+): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  if (w !== logicalW || h !== logicalH) {
+    ctx.scale(w / logicalW, h / logicalH);
+  }
   return [canvas, ctx];
 }
 
@@ -60,6 +68,9 @@ function finalizeTexture(
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
@@ -90,11 +101,11 @@ export function createBunkerTextures(maxAnisotropy: number): BunkerTextureSet {
   };
 
   // ============================================================================
-  // 1. ARCHITECTURAL POURED CONCRETE WALLS (Realistic Neutral Industrial Concrete)
+  // 1. ARCHITECTURAL POURED CONCRETE WALLS (Crisp 1024px Neutral Industrial Concrete)
   // ============================================================================
-  const [cAlbCanvas, cAlb] = makeCanvas(512, 512);
-  const [cBmpCanvas, cBmp] = makeCanvas(512, 512);
-  const [cRghCanvas, cRgh] = makeCanvas(512, 512);
+  const [cAlbCanvas, cAlb] = makeCanvas(1024, 1024, 512, 512);
+  const [cBmpCanvas, cBmp] = makeCanvas(1024, 1024, 512, 512);
+  const [cRghCanvas, cRgh] = makeCanvas(1024, 1024, 512, 512);
 
   // Authentic architectural neutral concrete (#8c9197 base)
   cAlb.fillStyle = '#8b9096';
@@ -184,11 +195,11 @@ export function createBunkerTextures(maxAnisotropy: number): BunkerTextureSet {
   const concreteRoughness = register(cRghCanvas, false, 4, 2);
 
   // ============================================================================
-  // 2. REALISTIC 600mm RAISED ANTI-STATIC DATA-CENTER ACCESS FLOOR TILES
+  // 2. REALISTIC 600mm RAISED ANTI-STATIC DATA-CENTER ACCESS FLOOR TILES (Crisp 1024px)
   // ============================================================================
-  const [fAlbCanvas, fAlb] = makeCanvas(512, 512);
-  const [fBmpCanvas, fBmp] = makeCanvas(512, 512);
-  const [fRghCanvas, fRgh] = makeCanvas(512, 512);
+  const [fAlbCanvas, fAlb] = makeCanvas(1024, 1024, 512, 512);
+  const [fBmpCanvas, fBmp] = makeCanvas(1024, 1024, 512, 512);
+  const [fRghCanvas, fRgh] = makeCanvas(1024, 1024, 512, 512);
 
   // Realistic clean industrial cool-slate HPL laminate tile color (#5d646e)
   fAlb.fillStyle = '#5f6670';
@@ -395,11 +406,11 @@ export function createBunkerTextures(maxAnisotropy: number): BunkerTextureSet {
   const mainServerBump = register(msBmpC, false, 1, 1);
 
   // ============================================================================
-  // 6. SERVER NODE RACK FACEPLATE (Enterprise Powder-Coated Charcoal + Green/White LEDs)
+  // 6. SERVER NODE RACK FACEPLATE (Crisp 512x1024 Enterprise Powder-Coated Charcoal)
   // ============================================================================
-  const [nAlbC, nAlb] = makeCanvas(256, 512);
-  const [nEmiC, nEmi] = makeCanvas(256, 512);
-  const [nBmpC, nBmp] = makeCanvas(256, 512);
+  const [nAlbC, nAlb] = makeCanvas(512, 1024, 256, 512);
+  const [nEmiC, nEmi] = makeCanvas(512, 1024, 256, 512);
+  const [nBmpC, nBmp] = makeCanvas(512, 1024, 256, 512);
 
   nAlb.fillStyle = '#1c2026';
   nAlb.fillRect(0, 0, 256, 512);
@@ -550,9 +561,9 @@ export function createBunkerTextures(maxAnisotropy: number): BunkerTextureSet {
   const cableBraidBump = register(cbBmpC, false, 18, 2);
 
   // ============================================================================
-  // 9. CORNER WALL ELECTRICAL SWITCHBOARD CONTROL PANEL FACEPLATE
+  // 9. CORNER WALL ELECTRICAL SWITCHBOARD CONTROL PANEL FACEPLATE (Crisp 512x512 POT)
   // ============================================================================
-  const [swC, sw] = makeCanvas(256, 384);
+  const [swC, sw] = makeCanvas(512, 512, 256, 384);
   sw.fillStyle = '#313840';
   sw.fillRect(0, 0, 256, 384);
   sw.strokeStyle = '#181c22';
@@ -591,10 +602,10 @@ export function createBunkerTextures(maxAnisotropy: number): BunkerTextureSet {
   const switchboardFace = register(swC, true, 1, 1);
 
   // ============================================================================
-  // 10. KOUZU INDUSTRIES ARCHITECTURAL BACKLIT BRAND SIGNAGE (Albedo + Emissive + Wall Glow)
+  // 10. KOUZU INDUSTRIES ARCHITECTURAL BACKLIT BRAND SIGNAGE (Ultra-Crisp 2048x512 POT)
   // ============================================================================
-  const [kzAlbC, kzAlb] = makeCanvas(1024, 320);
-  const [kzEmC, kzEm] = makeCanvas(1024, 320);
+  const [kzAlbC, kzAlb] = makeCanvas(2048, 512, 1024, 320);
+  const [kzEmC, kzEm] = makeCanvas(2048, 512, 1024, 320);
 
   // Dark anodized brushed titanium fascia plate for Albedo
   const plateGrad = kzAlb.createLinearGradient(0, 0, 1024, 320);

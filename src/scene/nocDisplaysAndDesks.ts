@@ -56,8 +56,9 @@ function createLiveCanvas(
   const ctx = canvas.getContext('2d')!;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = Math.min(8, maxAniso);
-  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = maxAniso;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   return { canvas, ctx, texture, kind };
 }
@@ -744,16 +745,16 @@ export function buildNocDisplaysAndDesks(
     })
   );
 
-  // Live Procedural CanvasTextures (6 canvases staggered cleanly!)
+  // Live Procedural Power-of-Two CanvasTextures (zero shimmering/tearing + crisp trilinear mipmaps!)
   const wallScreens: LiveCanvasScreen[] = [
-    createLiveCanvas(1024, 448, maxAniso, 'topology'),
-    createLiveCanvas(1024, 448, maxAniso, 'telemetry'),
-    createLiveCanvas(1024, 448, maxAniso, 'fleet'),
+    createLiveCanvas(1024, 512, maxAniso, 'topology'),
+    createLiveCanvas(1024, 512, maxAniso, 'telemetry'),
+    createLiveCanvas(1024, 512, maxAniso, 'fleet'),
   ];
   const desktopScreens: LiveCanvasScreen[] = [
-    createLiveCanvas(384, 240, maxAniso, 'desktop_code'),
-    createLiveCanvas(384, 240, maxAniso, 'desktop_metrics'),
-    createLiveCanvas(384, 240, maxAniso, 'desktop_nodes'),
+    createLiveCanvas(512, 256, maxAniso, 'desktop_code'),
+    createLiveCanvas(512, 256, maxAniso, 'desktop_metrics'),
+    createLiveCanvas(512, 256, maxAniso, 'desktop_nodes'),
   ];
 
   const wallScreenMats = wallScreens.map((sc) =>
@@ -875,6 +876,8 @@ export function buildNocDisplaysAndDesks(
     // Curved rear aerospace housing shroud
     const backShell = new THREE.Mesh(wallBackShroudGeo, darkShroudMat);
     backShell.position.set(0, screenY, -0.18);
+    backShell.castShadow = !isSoftwareGl;
+    backShell.receiveShadow = true;
     wallAnchor.add(backShell);
 
     // Sculpted curved top, bottom, and side brushed-aluminum cinema rims
@@ -1087,12 +1090,15 @@ export function buildNocDisplaysAndDesks(
     // Warm walnut under-bevel accent & cantilevered C-legs
     const modesty = new THREE.Mesh(modestyGeo, deskWalnutMat);
     modesty.position.set(0, 1.08, 0.84);
+    modesty.castShadow = !isSoftwareGl;
+    modesty.receiveShadow = true;
     station.add(modesty);
 
     for (const lx of [-2.05, 2.05]) {
       const leg = new THREE.Mesh(legTubeGeo, brushedAlumMat);
       leg.position.set(lx, 0, 0);
       leg.castShadow = !isSoftwareGl;
+      leg.receiveShadow = true;
       station.add(leg);
     }
 
@@ -1123,6 +1129,7 @@ export function buildNocDisplaysAndDesks(
     pcGroup.position.set(1.88, 2.25, 0.12);
     const towerBody = new THREE.Mesh(pcChassisGeo, darkChassisMat);
     towerBody.castShadow = !isSoftwareGl;
+    towerBody.receiveShadow = true;
     pcGroup.add(towerBody);
 
     const glassPanel = new THREE.Mesh(pcGlassGeo, glassSideMat);
@@ -1213,12 +1220,14 @@ export function buildNocDisplaysAndDesks(
     const seat = new THREE.Mesh(chairSeatGeo, chairFabricMat);
     seat.position.y = 0.94;
     seat.castShadow = !isSoftwareGl;
+    seat.receiveShadow = true;
     chair.add(seat);
 
     const backrest = new THREE.Mesh(chairBackGeo, chairFabricMat);
     backrest.position.set(0, 1.72, -0.46);
     backrest.rotation.x = -0.09;
     backrest.castShadow = !isSoftwareGl;
+    backrest.receiveShadow = true;
     chair.add(backrest);
 
     // Accent lumbar trim bar on chair back

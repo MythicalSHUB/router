@@ -3,6 +3,8 @@ import {
   AudioChannelConfig,
   CameraMode,
   CameraPreset,
+  DbClusterSummary,
+  DbShardNodeState,
   HandTrackingStatus,
   RouterSummary,
   ServerNodeState,
@@ -20,6 +22,7 @@ import {
   DropletsFill,
   FanFill,
   HandFill,
+  HardDriveFill,
   LightbulbOffFill,
   LightbulbOnFill,
   MaximizeFill,
@@ -51,6 +54,8 @@ interface BottomControlDockProps {
   controls: SimControlState;
   nodes: ServerNodeState[];
   summary: RouterSummary;
+  dbSummary?: DbClusterSummary;
+  dbShards?: DbShardNodeState[];
   selectedId: string | null;
   collapsed: boolean;
   handStatus: HandTrackingStatus;
@@ -81,6 +86,7 @@ const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string; keyHint: string }
   { id: 'core', label: 'Server', keyHint: '2' },
   { id: 'tactical', label: 'Overview', keyHint: '3' },
   { id: 'low-angle', label: 'Roof', keyHint: '4' },
+  { id: 'db-vault', label: 'DB Vault', keyHint: '5' },
 ];
 
 const AUDIO_CHANNELS = [
@@ -125,6 +131,8 @@ export function BottomControlDock({
   controls,
   nodes,
   summary,
+  dbSummary,
+  dbShards,
   selectedId,
   collapsed,
   handStatus,
@@ -151,11 +159,16 @@ export function BottomControlDock({
 }: BottomControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('view');
 
+  const isRouterSelected = selectedId === 'router';
+  const isDbClusterSelected = selectedId === 'db-cluster';
+  const selectedDbShard =
+    selectedId && selectedId.startsWith('db-exa-')
+      ? dbShards?.find((s) => s.id === selectedId) ?? null
+      : null;
   const selectedNode =
-    selectedId && selectedId !== 'router'
+    selectedId && !isRouterSelected && !isDbClusterSelected && !selectedDbShard
       ? nodes.find((n) => n.id === selectedId) ?? null
       : null;
-  const isRouterSelected = selectedId === 'router';
   const handActive = handStatus === 'active' || handStatus === 'initializing';
   const isDisconnected = summary.connectionStatus !== 'live';
 
@@ -207,15 +220,23 @@ export function BottomControlDock({
             : 'pointer-events-auto translate-y-0 opacity-100'
         )}
       >
-        {/* Contextual Selected Server Bar */}
-        {(selectedNode || isRouterSelected) && (
+        {/* Contextual Selected Server / DB Monolith Bar */}
+        {(selectedNode || isRouterSelected || isDbClusterSelected || selectedDbShard) && (
           <div className="flex items-center justify-between gap-2 border-b border-white/8 bg-white/[0.04] px-3 py-1.5">
             <div className="flex min-w-0 items-center gap-2.5 text-xs">
-              <ServerFill className="size-3.5 text-sky-400" />
+              {isDbClusterSelected || selectedDbShard ? (
+                <HardDriveFill className="size-3.5 text-cyan-400" />
+              ) : (
+                <ServerFill className="size-3.5 text-sky-400" />
+              )}
               <span className="truncate font-heading font-semibold text-foreground">
                 {isRouterSelected
                   ? 'Swarm Main Router'
-                  : `${selectedNode?.code} · ${selectedNode?.name}`}
+                  : isDbClusterSelected
+                    ? 'Exascale DB Vault'
+                    : selectedDbShard
+                      ? `${selectedDbShard.code} · ${selectedDbShard.name}`
+                      : `${selectedNode?.code} · ${selectedNode?.name}`}
               </span>
               <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
                 {isRouterSelected ? (
@@ -223,6 +244,18 @@ export function BottomControlDock({
                     Load <AnimatedCounter value={summary.coreLoad} suffix="%" /> ·{' '}
                     <AnimatedCounter value={summary.requests1m} suffix="/1m" /> · Q:
                     <AnimatedCounter value={summary.totalInQueue} />
+                  </>
+                ) : isDbClusterSelected && dbSummary ? (
+                  <>
+                    <AnimatedCounter value={dbSummary.qps} suffix=" QPS" /> · P99{' '}
+                    <AnimatedCounter value={dbSummary.p99LatencyMs} decimals={1} suffix="ms" /> ·{' '}
+                    <AnimatedCounter value={dbSummary.coolantTempC} decimals={1} suffix="°C" />
+                  </>
+                ) : selectedDbShard ? (
+                  <>
+                    CPU <AnimatedCounter value={Math.round(selectedDbShard.cpuLoad)} suffix="%" /> ·{' '}
+                    <AnimatedCounter value={selectedDbShard.iops} suffix=" IOPS" /> ·{' '}
+                    <AnimatedCounter value={selectedDbShard.tempC} decimals={1} suffix="°C" />
                   </>
                 ) : selectedNode ? (
                   <>
@@ -244,7 +277,17 @@ export function BottomControlDock({
               <Button
                 variant="info"
                 size="xs"
-                onClick={() => onOpenScreen(isRouterSelected ? 'router' : selectedNode!.id)}
+                onClick={() =>
+                  onOpenScreen(
+                    isRouterSelected
+                      ? 'router'
+                      : isDbClusterSelected
+                        ? 'db-cluster'
+                        : selectedDbShard
+                          ? selectedDbShard.id
+                          : selectedNode!.id
+                  )
+                }
               >
                 <MaximizeFill className="size-3" />
                 <span>Full Screen</span>
@@ -593,6 +636,24 @@ export function BottomControlDock({
                     </TooltipTrigger>
                     <TooltipPopup side="top">
                       <span>Open Main Router console</span>
+                    </TooltipPopup>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onOpenScreen('db-cluster')}
+                        />
+                      }
+                    >
+                      <HardDriveFill className="size-3 text-cyan-400" />
+                      <span>DB Console</span>
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">
+                      <span>Open Exascale DB Vault &amp; Real-DB Adapter</span>
                     </TooltipPopup>
                   </Tooltip>
                 </div>

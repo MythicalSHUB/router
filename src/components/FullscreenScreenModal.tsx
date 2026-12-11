@@ -1,5 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { DB_SAMPLE_JSON_SCHEMA } from '../engine/DbTelemetryEngine';
 import {
+  DbAdapterConfig,
+  DbAdapterMode,
+  DbClusterSummary,
+  DbQueryLogEntry,
+  DbShardNodeState,
   RequestLogEntry,
   RouterSummary,
   ServerNodeState,
@@ -23,9 +29,11 @@ import {
   CloseFill,
   CpuFill,
   CrosshairFill,
+  HardDriveFill,
   LayersFill,
   NetworkFill,
   ServerFill,
+  SlidersFill,
   ThermometerFill,
   WifiOffFill,
   WifiOnFill,
@@ -42,13 +50,18 @@ interface FullscreenScreenModalProps {
   summary: RouterSummary;
   nodes: ServerNodeState[];
   logs: RequestLogEntry[];
+  dbSummary: DbClusterSummary;
+  dbShards: DbShardNodeState[];
+  dbQueries: DbQueryLogEntry[];
+  dbConfig: DbAdapterConfig;
+  onConfigureDbAdapter: (cfg: DbAdapterConfig) => void;
   onSelectScreen: (id: string) => void;
   onFocus3D: (id: string) => void;
   onReconnect: () => void;
   onClose: () => void;
 }
 
-type ConsoleTab = 'overview' | 'events';
+type ConsoleTab = 'overview' | 'events' | 'adapter';
 type TonalMood = 'healthy' | 'elevated' | 'critical' | 'syncing';
 
 interface TonalTheme {
@@ -150,6 +163,11 @@ export function FullscreenScreenModal({
   summary,
   nodes,
   logs,
+  dbSummary,
+  dbShards,
+  dbQueries,
+  dbConfig,
+  onConfigureDbAdapter,
   onSelectScreen,
   onFocus3D,
   onReconnect,
@@ -163,10 +181,27 @@ export function FullscreenScreenModal({
   const activeScreenId = screenId ?? lastScreenIdRef.current;
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>('overview');
 
+  const [draftMode, setDraftMode] = useState<DbAdapterMode>(dbConfig.mode);
+  const [draftUrl, setDraftUrl] = useState<string>(dbConfig.endpointUrl);
+  const [draftPollMs, setDraftPollMs] = useState<number>(dbConfig.pollIntervalMs);
+  const [copiedSchema, setCopiedSchema] = useState(false);
+
+  useEffect(() => {
+    setDraftMode(dbConfig.mode);
+    setDraftUrl(dbConfig.endpointUrl);
+    setDraftPollMs(dbConfig.pollIntervalMs);
+  }, [dbConfig.mode, dbConfig.endpointUrl, dbConfig.pollIntervalMs]);
+
   const isMain = activeScreenId === 'router';
-  const activeNode = !isMain
-    ? nodes.find((n) => n.id === activeScreenId) ?? null
+  const isDbCluster = activeScreenId === 'db-cluster';
+  const activeDbShard = activeScreenId.startsWith('db-exa-')
+    ? dbShards.find((s) => s.id === activeScreenId) ?? null
     : null;
+  const isDbScreen = isDbCluster || Boolean(activeDbShard);
+  const activeNode =
+    !isMain && !isDbScreen ? nodes.find((n) => n.id === activeScreenId) ?? null : null;
+
+  const effectiveTab: ConsoleTab = !isDbScreen && consoleTab === 'adapter' ? 'overview' : consoleTab;
 
   const nodeLoad = activeNode && activeNode.online ? Math.round(activeNode.load) : 0;
   const nodeTempNum = activeNode
@@ -184,41 +219,100 @@ export function FullscreenScreenModal({
     ? logs.slice(0, 24)
     : logs.filter((l) => l.routes[activeScreenId] !== undefined).slice(0, 24);
 
-  const mood: TonalMood = isMain
-    ? summary.connectionStatus === 'error' || summary.spikeActive
-      ? 'critical'
-      : summary.coreLoad > 74
-        ? 'elevated'
-        : summary.connectionStatus === 'live'
-          ? 'healthy'
-          : 'syncing'
-    : !activeNode || !activeNode.online || activeNode.status === 'overloaded'
-      ? 'critical'
-      : activeNode.paused || activeNode.status === 'elevated'
-        ? 'elevated'
-        : 'healthy';
+  const filteredQueries = isDbCluster
+    ? dbQueries.slice(0, 28)
+    : activeDbShard
+      ? dbQueries.filter((q) => q.targetShard === activeDbShard.code).slice(0, 28)
+      : [];
 
-  const statusLabel = isMain
-    ? summary.connectionStatus === 'error'
-      ? 'OFFLINE'
-      : summary.spikeActive
-        ? 'SPIKE'
-        : summary.coreLoad > 74
-          ? 'HIGH LOAD'
-          : summary.connectionStatus === 'live'
-            ? 'LIVE'
-            : 'SYNCING'
-    : !activeNode || !activeNode.online
-      ? 'DOWN'
-      : activeNode.paused
-        ? 'PAUSED'
-        : activeNode.status === 'overloaded'
-          ? 'OVERLOADED'
-          : activeNode.status === 'elevated'
-            ? 'ELEVATED'
-            : 'ONLINE';
+  const mood: TonalMood = isDbCluster
+    ? dbSummary.connectionStatus === 'error'
+      ? 'critical'
+      : dbSummary.clusterLoad > 78
+        ? 'elevated'
+        : dbSummary.connectionStatus === 'connecting'
+          ? 'syncing'
+          : 'healthy'
+    : activeDbShard
+      ? activeDbShard.status === 'degraded'
+        ? 'critical'
+        : activeDbShard.status === 'busy'
+          ? 'elevated'
+          : activeDbShard.status === 'syncing'
+            ? 'syncing'
+            : 'healthy'
+      : isMain
+        ? summary.connectionStatus === 'error' || summary.spikeActive
+          ? 'critical'
+          : summary.coreLoad > 74
+            ? 'elevated'
+            : summary.connectionStatus === 'live'
+              ? 'healthy'
+              : 'syncing'
+        : !activeNode || !activeNode.online || activeNode.status === 'overloaded'
+          ? 'critical'
+          : activeNode.paused || activeNode.status === 'elevated'
+            ? 'elevated'
+            : 'healthy';
+
+  const statusLabel = isDbCluster
+    ? dbSummary.connectionStatus === 'live'
+      ? 'REAL DB LIVE'
+      : dbSummary.connectionStatus === 'connecting'
+        ? 'CONNECTING'
+        : dbSummary.connectionStatus === 'error'
+          ? 'FALLBACK SIM'
+          : 'SIM MODE'
+    : activeDbShard
+      ? activeDbShard.status.toUpperCase()
+      : isMain
+        ? summary.connectionStatus === 'error'
+          ? 'OFFLINE'
+          : summary.spikeActive
+            ? 'SPIKE'
+            : summary.coreLoad > 74
+              ? 'HIGH LOAD'
+              : summary.connectionStatus === 'live'
+                ? 'LIVE'
+                : 'SYNCING'
+        : !activeNode || !activeNode.online
+          ? 'DOWN'
+          : activeNode.paused
+            ? 'PAUSED'
+            : activeNode.status === 'overloaded'
+              ? 'OVERLOADED'
+              : activeNode.status === 'elevated'
+                ? 'ELEVATED'
+                : 'ONLINE';
 
   const theme = TONAL_THEMES[mood];
+
+  const handleApplyAdapter = () => {
+    onConfigureDbAdapter({
+      mode: draftMode,
+      endpointUrl: draftUrl.trim(),
+      pollIntervalMs: Number.isFinite(draftPollMs) ? Math.max(400, draftPollMs) : 1500,
+    });
+  };
+
+  const handleResetToSim = () => {
+    setDraftMode('sim');
+    onConfigureDbAdapter({
+      mode: 'sim',
+      endpointUrl: draftUrl.trim(),
+      pollIntervalMs: Number.isFinite(draftPollMs) ? Math.max(400, draftPollMs) : 1500,
+    });
+  };
+
+  const handleCopySchema = async () => {
+    try {
+      await navigator.clipboard.writeText(DB_SAMPLE_JSON_SCHEMA);
+      setCopiedSchema(true);
+      window.setTimeout(() => setCopiedSchema(false), 1800);
+    } catch {
+      // Clipboard blocked in restricted iframe context
+    }
+  };
 
   return (
     <Dialog
@@ -235,9 +329,13 @@ export function FullscreenScreenModal({
           theme.canvasBg
         )}
         aria-label={
-          isMain
-            ? 'Swarm Main Router Console'
-            : `${activeNode?.code ?? activeScreenId} Console`
+          isDbCluster
+            ? 'Exascale DB Vault Console'
+            : activeDbShard
+              ? `${activeDbShard.code} Console`
+              : isMain
+                ? 'Swarm Main Router Console'
+                : `${activeNode?.code ?? activeScreenId} Console`
         }
       >
         {/* Full-Width Borderless Header */}
@@ -249,13 +347,21 @@ export function FullscreenScreenModal({
         >
           <div className="flex min-w-0 items-center gap-3">
             <div className={cn('rounded-lg p-2 transition-colors', theme.iconAccent)}>
-              <ServerFill className="size-4" />
+              {isDbScreen ? (
+                <HardDriveFill className="size-4" />
+              ) : (
+                <ServerFill className="size-4" />
+              )}
             </div>
             <div className="flex min-w-0 items-center gap-2.5">
               <DialogTitle className="truncate text-base font-semibold tracking-tight text-white sm:text-lg">
-                {isMain
-                  ? 'Swarm Core Router'
-                  : `${activeNode?.code ?? activeScreenId} · ${activeNode?.name ?? 'Node'}`}
+                {isDbCluster
+                  ? 'Kouzu Exascale DB Vault'
+                  : activeDbShard
+                    ? `${activeDbShard.code} · ${activeDbShard.name}`
+                    : isMain
+                      ? 'Swarm Core Router'
+                      : `${activeNode?.code ?? activeScreenId} · ${activeNode?.name ?? 'Node'}`}
               </DialogTitle>
               <Badge
                 className={cn(
@@ -269,37 +375,54 @@ export function FullscreenScreenModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="secondary"
-                    size="icon-sm"
-                    onClick={onReconnect}
-                    aria-label="Reconnect live feed"
-                    className={cn(
-                      'border-0',
-                      summary.connectionStatus === 'live'
-                        ? theme.elevatedBg
-                        : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                    )}
-                  />
-                }
-              >
-                {summary.connectionStatus === 'live' ? (
-                  <WifiOnFill className="size-3.5 text-emerald-400" />
-                ) : (
-                  <WifiOffFill className="size-3.5" />
+            {isDbScreen ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setConsoleTab('adapter')}
+                className={cn(
+                  'border-0 font-semibold text-white',
+                  effectiveTab === 'adapter'
+                    ? theme.activeBtn
+                    : cn(theme.elevatedBg, 'hover:bg-white/15')
                 )}
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">
-                <span>
-                  {summary.connectionStatus === 'live'
-                    ? 'Connected · Click to reconnect'
-                    : 'Disconnected · Click to reconnect'}
-                </span>
-              </TooltipPopup>
-            </Tooltip>
+              >
+                <SlidersFill className="size-3.5" />
+                <span>Connect Real DB</span>
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="secondary"
+                      size="icon-sm"
+                      onClick={onReconnect}
+                      aria-label="Reconnect live feed"
+                      className={cn(
+                        'border-0',
+                        summary.connectionStatus === 'live'
+                          ? theme.elevatedBg
+                          : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                      )}
+                    />
+                  }
+                >
+                  {summary.connectionStatus === 'live' ? (
+                    <WifiOnFill className="size-3.5 text-emerald-400" />
+                  ) : (
+                    <WifiOffFill className="size-3.5" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  <span>
+                    {summary.connectionStatus === 'live'
+                      ? 'Connected · Click to reconnect'
+                      : 'Disconnected · Click to reconnect'}
+                  </span>
+                </TooltipPopup>
+              </Tooltip>
+            )}
 
             <Button
               size="sm"
@@ -330,11 +453,11 @@ export function FullscreenScreenModal({
           </div>
         </DialogHeader>
 
-        {/* Full-Width Combined Server Switcher & View Tabs Toolbar */}
+        {/* Full-Width Combined Server / DB Switcher & View Tabs Toolbar */}
         <Tabs
-          value={consoleTab}
+          value={effectiveTab}
           onValueChange={(next) => {
-            if (next === 'overview' || next === 'events') {
+            if (next === 'overview' || next === 'events' || next === 'adapter') {
               setConsoleTab(next);
             }
           }}
@@ -346,7 +469,7 @@ export function FullscreenScreenModal({
               theme.switcherBg
             )}
           >
-            <nav aria-label="Switch active server" className="min-w-0 flex-1">
+            <nav aria-label="Switch active hardware screen" className="min-w-0 flex-1">
               <ScrollArea orientation="horizontal">
                 <div className="flex items-center gap-1.5 py-0.5">
                   <Button
@@ -381,6 +504,39 @@ export function FullscreenScreenModal({
                       </Button>
                     );
                   })}
+
+                  <span className="mx-1 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
+
+                  <Button
+                    size="xs"
+                    onClick={() => onSelectScreen('db-cluster')}
+                    className={cn(
+                      'border-0 font-mono text-[11px] tabular-nums',
+                      isDbCluster
+                        ? 'bg-cyan-300 text-slate-950 hover:bg-cyan-200'
+                        : cn(theme.elevatedBg, 'text-cyan-200/85 hover:text-white')
+                    )}
+                  >
+                    DB Vault
+                  </Button>
+                  {dbShards.map((shard) => {
+                    const isCurrent = activeScreenId === shard.id;
+                    return (
+                      <Button
+                        key={shard.id}
+                        size="xs"
+                        onClick={() => onSelectScreen(shard.id)}
+                        className={cn(
+                          'border-0 font-mono text-[11px] tabular-nums',
+                          isCurrent
+                            ? 'bg-cyan-300 text-slate-950 hover:bg-cyan-200'
+                            : cn(theme.elevatedBg, 'text-cyan-100/75 hover:text-white')
+                        )}
+                      >
+                        {shard.code}
+                      </Button>
+                    );
+                  })}
                 </div>
               </ScrollArea>
             </nav>
@@ -393,15 +549,23 @@ export function FullscreenScreenModal({
               <TabsTab value="events" className="h-7 px-3 text-xs">
                 <LayersFill className="size-3.5" />
                 <span className="tabular-nums">
-                  Activity Log ({filteredLogs.length})
+                  {isDbScreen
+                    ? `Query Stream (${filteredQueries.length})`
+                    : `Activity Log (${filteredLogs.length})`}
                 </span>
               </TabsTab>
+              {isDbScreen && (
+                <TabsTab value="adapter" className="h-7 px-3 text-xs">
+                  <SlidersFill className="size-3.5" />
+                  <span>Connect DB</span>
+                </TabsTab>
+              )}
             </TabsList>
           </div>
 
           {/* Full-Bleed Full-Height Workspace Body */}
           <DialogPanel className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-6 lg:overflow-hidden">
-            {!isMain && !activeNode ? (
+            {!isMain && !isDbScreen && !activeNode ? (
               <Alert
                 variant="warning"
                 className="rounded-xl border-0 bg-[#2b2419] p-4 text-amber-200"
@@ -426,20 +590,37 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex items-center justify-between">
                       <span className={cn('text-xs font-medium', theme.accentText)}>
-                        {isMain ? 'Cluster Load' : 'Node Load'}
+                        {isDbCluster
+                          ? 'Cluster QPS'
+                          : activeDbShard
+                            ? 'Shard CPU Load'
+                            : isMain
+                              ? 'Cluster Load'
+                              : 'Node Load'}
                       </span>
                       <span className={cn('rounded-lg p-1.5', theme.iconAccent)}>
                         <CpuFill className="size-3.5" />
                       </span>
                     </div>
                     <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
-                      <AnimatedCounter
-                        value={isMain ? summary.coreLoad : nodeLoad}
-                        suffix="%"
-                      />
+                      {isDbCluster ? (
+                        <AnimatedCounter value={dbSummary.qps} />
+                      ) : activeDbShard ? (
+                        <AnimatedCounter value={Math.round(activeDbShard.cpuLoad)} suffix="%" />
+                      ) : (
+                        <AnimatedCounter value={isMain ? summary.coreLoad : nodeLoad} suffix="%" />
+                      )}
                     </div>
                     <Progress
-                      value={isMain ? Math.min(100, summary.coreLoad) : nodeLoad}
+                      value={
+                        isDbCluster
+                          ? Math.min(100, dbSummary.clusterLoad)
+                          : activeDbShard
+                            ? Math.min(100, Math.round(activeDbShard.cpuLoad))
+                            : isMain
+                              ? Math.min(100, summary.coreLoad)
+                              : nodeLoad
+                      }
                       aria-label="Load percentage"
                       trackClassName={cn('h-1.5', theme.barTrack)}
                       indicatorClassName={theme.barFill}
@@ -454,10 +635,16 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-white/65">
-                        {isMain ? 'Traffic / min' : 'Active Queue'}
+                        {isDbCluster
+                          ? 'P99 Latency'
+                          : activeDbShard
+                            ? 'NVMe IOPS'
+                            : isMain
+                              ? 'Traffic / min'
+                              : 'Active Queue'}
                       </span>
                       <span className="rounded-lg bg-emerald-400/15 p-1.5 text-emerald-300">
-                        {isMain ? (
+                        {isMain || isDbScreen ? (
                           <NetworkFill className="size-3.5" />
                         ) : (
                           <LayersFill className="size-3.5" />
@@ -465,12 +652,29 @@ export function FullscreenScreenModal({
                       </span>
                     </div>
                     <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
-                      <AnimatedCounter
-                        value={isMain ? summary.requests1m : activeNode!.inQueue}
-                      />
+                      {isDbCluster ? (
+                        <AnimatedCounter
+                          value={dbSummary.p99LatencyMs}
+                          decimals={1}
+                          suffix=" ms"
+                        />
+                      ) : activeDbShard ? (
+                        <AnimatedCounter value={activeDbShard.iops} />
+                      ) : (
+                        <AnimatedCounter
+                          value={isMain ? summary.requests1m : activeNode!.inQueue}
+                        />
+                      )}
                     </div>
                     <div className="font-mono text-xs tabular-nums text-white/55">
-                      {isMain ? (
+                      {isDbCluster ? (
+                        `${dbSummary.readsPerSec} R / ${dbSummary.writesPerSec} W/s`
+                      ) : activeDbShard ? (
+                        <AnimatedCounter
+                          value={activeDbShard.activeQueries}
+                          suffix=" active queries"
+                        />
+                      ) : isMain ? (
                         <AnimatedCounter value={summary.liveRps} decimals={1} suffix=" req/s live" />
                       ) : (
                         <AnimatedCounter
@@ -489,7 +693,13 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-white/65">
-                        {isMain ? 'Active Nodes' : 'Temperature'}
+                        {isDbCluster
+                          ? 'Cache Hit Ratio'
+                          : activeDbShard
+                            ? 'Blade Temp'
+                            : isMain
+                              ? 'Active Nodes'
+                              : 'Temperature'}
                       </span>
                       <span className="rounded-lg bg-amber-400/15 p-1.5 text-amber-300">
                         {isMain ? (
@@ -500,7 +710,11 @@ export function FullscreenScreenModal({
                       </span>
                     </div>
                     <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
-                      {isMain ? (
+                      {isDbCluster ? (
+                        <AnimatedCounter value={dbSummary.cacheHitPct} decimals={1} suffix="%" />
+                      ) : activeDbShard ? (
+                        <AnimatedCounter value={activeDbShard.tempC} decimals={1} suffix="°C" />
+                      ) : isMain ? (
                         <>
                           <AnimatedCounter value={summary.onlineNodes} />
                           <span className="text-white/40">/</span>
@@ -511,7 +725,15 @@ export function FullscreenScreenModal({
                       )}
                     </div>
                     <div className="font-mono text-xs tabular-nums text-white/55">
-                      {isMain ? (
+                      {isDbCluster ? (
+                        <AnimatedCounter
+                          value={dbSummary.coolantTempC}
+                          decimals={1}
+                          suffix="°C CDU coolant"
+                        />
+                      ) : activeDbShard ? (
+                        `Role: ${activeDbShard.role}`
+                      ) : isMain ? (
                         <AnimatedCounter value={summary.takingWorkNodes} suffix=" accepting work" />
                       ) : (
                         <AnimatedCounter value={nodeFanRpm} suffix=" RPM fan speed" />
@@ -527,14 +749,24 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-white/65">
-                        {isMain ? 'Queue Depth' : 'Traffic Share'}
+                        {isDbCluster
+                          ? 'Active Connections'
+                          : activeDbShard
+                            ? 'Storage Used'
+                            : isMain
+                              ? 'Queue Depth'
+                              : 'Traffic Share'}
                       </span>
                       <span className="rounded-lg bg-sky-400/15 p-1.5 text-sky-300">
                         <ActivityFill className="size-3.5" />
                       </span>
                     </div>
                     <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
-                      {isMain ? (
+                      {isDbCluster ? (
+                        <AnimatedCounter value={dbSummary.activeConnections} />
+                      ) : activeDbShard ? (
+                        <AnimatedCounter value={activeDbShard.storagePct} decimals={1} suffix="%" />
+                      ) : isMain ? (
                         <AnimatedCounter value={summary.totalInQueue} />
                       ) : (
                         <AnimatedCounter
@@ -545,7 +777,15 @@ export function FullscreenScreenModal({
                       )}
                     </div>
                     <div className="font-mono text-xs tabular-nums text-white/55">
-                      {isMain ? (
+                      {isDbCluster ? (
+                        `${dbSummary.storageUsedTb} / ${dbSummary.storageTotalTb} TB`
+                      ) : activeDbShard ? (
+                        <AnimatedCounter
+                          value={activeDbShard.replicationLagMs}
+                          decimals={1}
+                          suffix=" ms rep lag"
+                        />
+                      ) : isMain ? (
                         <AnimatedCounter value={summary.requestsTotal} suffix=" total routed" />
                       ) : (
                         <AnimatedCounter value={activeNode!.totalHandled} suffix=" total handled" />
@@ -567,32 +807,65 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white/85">
-                        Real-Time Load &amp; {isMain ? 'Throughput' : 'Queue Depth'}
+                        {isDbCluster
+                          ? 'Exascale Cluster Load & QPS Waveform'
+                          : activeDbShard
+                            ? `${activeDbShard.code} CPU Load & Active Queries`
+                            : `Real-Time Load & ${isMain ? 'Throughput' : 'Queue Depth'}`}
                       </span>
                       <div className="flex items-center gap-3.5 font-mono text-[11px] text-white/60">
                         <span className={theme.accentText}>■ Load %</span>
                         <span className="text-amber-300">
-                          ■ {isMain ? 'Req/1m' : 'Queue'}
+                          ■{' '}
+                          {isDbCluster
+                            ? 'QPS'
+                            : activeDbShard
+                              ? 'Queries'
+                              : isMain
+                                ? 'Req/1m'
+                                : 'Queue'}
                         </span>
                         <span className="text-white/40">60fps</span>
                       </div>
                     </div>
                     <LiveWaveformChart
                       streamKey={activeScreenId}
-                      primaryValue={isMain ? summary.coreLoad : nodeLoad}
+                      primaryValue={
+                        isDbCluster
+                          ? dbSummary.clusterLoad
+                          : activeDbShard
+                            ? activeDbShard.cpuLoad
+                            : isMain
+                              ? summary.coreLoad
+                              : nodeLoad
+                      }
                       primaryMax={100}
                       primaryColor={theme.stroke}
                       primaryLabel="Load %"
                       secondaryValue={
-                        isMain
-                          ? summary.requests1m
-                          : activeNode && activeNode.online
-                            ? activeNode.inQueue
-                            : 0
+                        isDbCluster
+                          ? dbSummary.qps
+                          : activeDbShard
+                            ? activeDbShard.activeQueries
+                            : isMain
+                              ? summary.requests1m
+                              : activeNode && activeNode.online
+                                ? activeNode.inQueue
+                                : 0
                       }
-                      secondaryMinMax={isMain ? 120 : 25}
+                      secondaryMinMax={
+                        isDbCluster ? 9000 : activeDbShard ? 85 : isMain ? 120 : 25
+                      }
                       secondaryColor={theme.secondaryStroke}
-                      secondaryLabel={isMain ? 'Req/1m' : 'Queue'}
+                      secondaryLabel={
+                        isDbCluster
+                          ? 'QPS'
+                          : activeDbShard
+                            ? 'Queries'
+                            : isMain
+                              ? 'Req/1m'
+                              : 'Queue'
+                      }
                       className={cn('h-full min-h-[240px] flex-1 rounded-xl', theme.chartBg)}
                     />
                   </div>
@@ -603,7 +876,159 @@ export function FullscreenScreenModal({
                       theme.cardBg
                     )}
                   >
-                    {isMain ? (
+                    {isDbCluster ? (
+                      <>
+                        <div className="flex shrink-0 items-center justify-between">
+                          <span className="text-xs font-semibold text-white/85">
+                            Exascale Monoliths
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-white/50">
+                            {dbShards.length} racks
+                          </span>
+                        </div>
+                        <ScrollArea className="min-h-0 flex-1">
+                          <div className="flex flex-col gap-1.5 pr-1">
+                            {dbShards.map((shard) => {
+                              const pct = Math.round(shard.cpuLoad);
+                              const barCls =
+                                shard.status === 'degraded'
+                                  ? 'bg-rose-400'
+                                  : shard.status === 'busy'
+                                    ? 'bg-amber-400'
+                                    : shard.status === 'syncing'
+                                      ? 'bg-sky-400'
+                                      : 'bg-emerald-400';
+
+                              return (
+                                <button
+                                  key={shard.id}
+                                  type="button"
+                                  onClick={() => onSelectScreen(shard.id)}
+                                  className={cn(
+                                    'flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors duration-150',
+                                    theme.itemBg
+                                  )}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-mono text-xs font-semibold text-white">
+                                      {shard.code}
+                                    </div>
+                                    <div className="font-mono text-[10px] text-white/45">
+                                      {shard.role}
+                                    </div>
+                                  </div>
+                                  <Progress
+                                    value={pct}
+                                    aria-label={`${shard.code} load`}
+                                    className="flex-1"
+                                    trackClassName="h-1.5 bg-black/30"
+                                    indicatorClassName={barCls}
+                                  />
+                                  <span className="w-10 text-right font-mono text-[11px] font-semibold tabular-nums text-white/90">
+                                    <AnimatedCounter value={pct} suffix="%" />
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </ScrollArea>
+                      </>
+                    ) : activeDbShard ? (
+                      <>
+                        <div className="flex shrink-0 items-center justify-between">
+                          <span className="text-xs font-semibold text-white/85">
+                            Monolith Telemetry
+                          </span>
+                          <span className="font-mono text-[11px] text-white/45">
+                            {activeDbShard.code}
+                          </span>
+                        </div>
+                        <dl className="flex shrink-0 flex-col gap-2 font-mono text-xs">
+                          <div
+                            className={cn(
+                              'flex items-center justify-between rounded-xl px-3.5 py-2.5',
+                              theme.elevatedBg
+                            )}
+                          >
+                            <dt className="text-white/55">Role</dt>
+                            <dd className="font-semibold text-cyan-300">{activeDbShard.role}</dd>
+                          </div>
+                          <div
+                            className={cn(
+                              'flex items-center justify-between rounded-xl px-3.5 py-2.5',
+                              theme.elevatedBg
+                            )}
+                          >
+                            <dt className="text-white/55">NVMe IOPS</dt>
+                            <dd className="tabular-nums text-white">
+                              <AnimatedCounter value={activeDbShard.iops} />
+                            </dd>
+                          </div>
+                          <div
+                            className={cn(
+                              'flex items-center justify-between rounded-xl px-3.5 py-2.5',
+                              theme.elevatedBg
+                            )}
+                          >
+                            <dt className="text-white/55">Active Queries</dt>
+                            <dd className="tabular-nums text-white">
+                              <AnimatedCounter value={activeDbShard.activeQueries} />
+                            </dd>
+                          </div>
+                          <div
+                            className={cn(
+                              'flex items-center justify-between rounded-xl px-3.5 py-2.5',
+                              theme.elevatedBg
+                            )}
+                          >
+                            <dt className="text-white/55">Rep Lag</dt>
+                            <dd className="tabular-nums text-white">
+                              <AnimatedCounter
+                                value={activeDbShard.replicationLagMs}
+                                decimals={1}
+                                suffix=" ms"
+                              />
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <div className="mt-1 flex min-h-0 flex-1 flex-col gap-2">
+                          <span className="text-xs font-semibold text-white/75">
+                            Recent Shard Queries
+                          </span>
+                          <ScrollArea className="min-h-0 flex-1">
+                            <div className="flex flex-col gap-1.5 pr-1 font-mono text-[11px]">
+                              {filteredQueries.length === 0 ? (
+                                <div className="py-4 text-center text-white/45">
+                                  No recent queries
+                                </div>
+                              ) : (
+                                filteredQueries.slice(0, 8).map((q) => (
+                                  <div
+                                    key={q.id}
+                                    className={cn(
+                                      'flex items-center justify-between rounded-lg px-3 py-1.5',
+                                      theme.elevatedBg
+                                    )}
+                                  >
+                                    <span className="font-semibold text-cyan-300">{q.op}</span>
+                                    <span className="text-white/80">{q.durationMs}ms</span>
+                                    <span
+                                      className={cn(
+                                        'font-semibold',
+                                        q.ok ? 'text-emerald-400' : 'text-rose-400'
+                                      )}
+                                    >
+                                      {q.ok ? 'OK' : 'ERR'}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </ScrollArea>
+                        </div>
+                      </>
+                    ) : isMain ? (
                       <>
                         <div className="flex shrink-0 items-center justify-between">
                           <span className="text-xs font-semibold text-white/85">Cluster Nodes</span>
@@ -783,7 +1208,7 @@ export function FullscreenScreenModal({
                   </div>
                 </TabsPanel>
 
-                {/* Tab 2: Simple, Clean Activity Feed */}
+                {/* Tab 2: Activity Feed / DB Query Stream */}
                 <TabsPanel value="events" className="flex min-h-0 flex-1 flex-col">
                   <div
                     className={cn(
@@ -793,15 +1218,57 @@ export function FullscreenScreenModal({
                   >
                     <div className="flex shrink-0 items-center justify-between">
                       <span className="text-xs font-semibold text-white/85">
-                        Recent Activity
+                        {isDbScreen ? 'Live Database Query Stream' : 'Recent Activity'}
                       </span>
                       <span className="font-mono text-[11px] tabular-nums text-white/45">
-                        {filteredLogs.length} events
+                        {isDbScreen
+                          ? `${filteredQueries.length} queries`
+                          : `${filteredLogs.length} events`}
                       </span>
                     </div>
 
                     <ScrollArea className="min-h-0 flex-1">
-                      {filteredLogs.length === 0 ? (
+                      {isDbScreen ? (
+                        filteredQueries.length === 0 ? (
+                          <div className="py-12 text-center text-sm text-white/50">
+                            Waiting for database query events...
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-2 pr-1 xl:grid-cols-2">
+                            {filteredQueries.map((q) => (
+                              <div
+                                key={q.id}
+                                className={cn(
+                                  'flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5',
+                                  theme.itemBg
+                                )}
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <Badge
+                                    size="sm"
+                                    className={cn(
+                                      'w-16 justify-center rounded-md border-0 font-mono text-[10.5px] font-bold',
+                                      !q.ok
+                                        ? 'bg-rose-500 text-white'
+                                        : q.op === 'INSERT' || q.op === 'UPDATE'
+                                          ? 'bg-amber-400 text-slate-950'
+                                          : 'bg-cyan-400/90 text-slate-950'
+                                    )}
+                                  >
+                                    {q.op}
+                                  </Badge>
+                                  <span className="truncate font-mono text-xs font-medium text-white/90">
+                                    {q.targetShard} · {q.rowsAffected} rows · {q.durationMs}ms
+                                  </span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-white/45">
+                                  {q.timestamp}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      ) : filteredLogs.length === 0 ? (
                         <div className="py-12 text-center text-sm text-white/50">
                           Waiting for live activity...
                         </div>
@@ -885,6 +1352,183 @@ export function FullscreenScreenModal({
                     </ScrollArea>
                   </div>
                 </TabsPanel>
+
+                {/* Tab 3: Ready-to-Wire Real Database Adapter */}
+                {isDbScreen && (
+                  <TabsPanel value="adapter" className="flex min-h-0 flex-1 flex-col">
+                    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+                      <div
+                        className={cn(
+                          'flex flex-col gap-4 rounded-2xl p-4 lg:col-span-6',
+                          theme.cardBg
+                        )}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-semibold text-white">
+                            External Database Telemetry Adapter
+                          </span>
+                          <Badge
+                            size="sm"
+                            className={cn('border-0 font-mono text-[10.5px]', theme.badgeClass)}
+                          >
+                            {statusLabel}
+                          </Badge>
+                        </div>
+
+                        <p className="text-xs leading-relaxed text-white/65">
+                          Point the Exascale DB Vault at a real WebSocket stream or REST JSON
+                          endpoint to drive all 6 supercomputer rack LCDs, fiber pulses, and
+                          workstation screens from live metrics. Automatic simulation takes over
+                          safely whenever disconnected.
+                        </p>
+
+                        <div className="flex flex-col gap-2">
+                          <span className="text-xs font-medium text-white/80">Adapter Mode</span>
+                          <div className="grid grid-cols-3 gap-2">
+                            {(
+                              [
+                                { id: 'sim', label: 'Live Sim' },
+                                { id: 'websocket', label: 'WebSocket' },
+                                { id: 'rest', label: 'REST Poll' },
+                              ] as const
+                            ).map((opt) => (
+                              <Button
+                                key={opt.id}
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setDraftMode(opt.id)}
+                                className={cn(
+                                  'border-0 font-mono text-xs',
+                                  draftMode === opt.id
+                                    ? theme.activeBtn
+                                    : cn(theme.elevatedBg, 'text-white/80 hover:text-white')
+                                )}
+                              >
+                                {opt.label}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {draftMode !== 'sim' && (
+                          <div className="flex flex-col gap-3">
+                            <label className="flex flex-col gap-1.5">
+                              <span className="text-xs font-medium text-white/80">
+                                {draftMode === 'websocket'
+                                  ? 'WebSocket URL (ws:// or wss://)'
+                                  : 'REST Endpoint URL (http:// or https://)'}
+                              </span>
+                              <input
+                                type="url"
+                                value={draftUrl}
+                                onChange={(e) => setDraftUrl(e.target.value)}
+                                placeholder={
+                                  draftMode === 'websocket'
+                                    ? 'ws://localhost:8080/db-telemetry'
+                                    : 'http://localhost:8080/api/db-stats'
+                                }
+                                className={cn(
+                                  'h-9 rounded-lg border border-white/10 px-3 font-mono text-xs text-white outline-none focus:border-sky-400',
+                                  theme.elevatedBg
+                                )}
+                              />
+                            </label>
+
+                            {draftMode === 'rest' && (
+                              <label className="flex flex-col gap-1.5">
+                                <span className="text-xs font-medium text-white/80">
+                                  Poll Interval (ms, min 400)
+                                </span>
+                                <input
+                                  type="number"
+                                  min={400}
+                                  step={100}
+                                  value={draftPollMs}
+                                  onChange={(e) =>
+                                    setDraftPollMs(Number(e.target.value) || 1500)
+                                  }
+                                  className={cn(
+                                    'h-9 w-40 rounded-lg border border-white/10 px-3 font-mono text-xs text-white outline-none focus:border-sky-400',
+                                    theme.elevatedBg
+                                  )}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        )}
+
+                        {dbSummary.lastError && (
+                          <Alert
+                            variant="warning"
+                            className="rounded-xl border-0 bg-[#2b2419] p-3 text-amber-200"
+                          >
+                            <AlertFill />
+                            <div>
+                              <AlertTitle className="text-xs font-semibold text-white">
+                                Using Local Simulation Fallback
+                              </AlertTitle>
+                              <AlertDescription className="font-mono text-[11px] text-amber-200/85">
+                                {dbSummary.lastError}
+                              </AlertDescription>
+                            </div>
+                          </Alert>
+                        )}
+
+                        <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
+                          <Button
+                            size="sm"
+                            onClick={handleApplyAdapter}
+                            className={cn('border-0 font-semibold', theme.activeBtn)}
+                          >
+                            {draftMode === 'sim' ? 'Activate Sim Mode' : 'Apply & Connect'}
+                          </Button>
+                          {dbConfig.mode !== 'sim' && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={handleResetToSim}
+                              className={cn('border-0 text-white/85', theme.elevatedBg)}
+                            >
+                              Switch to Sim
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        className={cn(
+                          'flex min-h-0 flex-col gap-3 rounded-2xl p-4 lg:col-span-6',
+                          theme.cardBg
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-white">
+                            Expected JSON Payload Schema
+                          </span>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={handleCopySchema}
+                            className={cn('border-0 font-mono text-[11px]', theme.elevatedBg)}
+                          >
+                            {copiedSchema ? 'Copied!' : 'Copy JSON'}
+                          </Button>
+                        </div>
+
+                        <p className="text-xs text-white/60">
+                          Push this JSON over WebSocket or return it from your REST GET route. Any
+                          omitted fields smoothly preserve simulated defaults.
+                        </p>
+
+                        <ScrollArea className="min-h-0 flex-1 rounded-xl bg-[#0e1117] p-3">
+                          <pre className="font-mono text-[11px] leading-relaxed text-cyan-200">
+                            {DB_SAMPLE_JSON_SCHEMA}
+                          </pre>
+                        </ScrollArea>
+                      </div>
+                    </div>
+                  </TabsPanel>
+                )}
               </>
             )}
           </DialogPanel>

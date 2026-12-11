@@ -37,9 +37,10 @@ const PC_MOVEMENT_ROWS: ControlRow[] = [
 ];
 
 const PC_ROOM_ROWS: ControlRow[] = [
-  { action: 'Open 3D Monitor', detail: 'Any server or wall screen', keys: ['Click'] },
+  { action: 'Open 3D Monitor', detail: 'Any server, wall, or DB screen', keys: ['Click'] },
+  { action: 'DB Vault Access', detail: 'Walk up to the North Blast Door', keys: ['North Door'] },
   { action: 'Switch FPP / Orbit', keys: ['V'] },
-  { action: 'Camera Presets', detail: 'Room, Server, Overview, Roof', keys: ['1–4'] },
+  { action: 'Camera Presets', detail: 'Room, Server, Overview, Roof, DB Vault', keys: ['1–5'] },
   { action: 'Reset View', keys: ['R'] },
   { action: 'Room Lights / Fan RGB', keys: ['L', 'G'] },
   { action: 'Toggle Touch Joystick', keys: ['J'] },
@@ -55,7 +56,8 @@ const MOBILE_MOVEMENT_ROWS: ControlRow[] = [
 ];
 
 const MOBILE_ROOM_ROWS: ControlRow[] = [
-  { action: 'Open 3D Monitor', detail: 'Server, rack, or wall displays', keys: ['Tap Screen'] },
+  { action: 'Open 3D Monitor', detail: 'Server, rack, or DB displays', keys: ['Tap Screen'] },
+  { action: 'Enter DB Vault', detail: 'Walk up to the North Blast Door', keys: ['North Door'] },
   { action: 'Toggle Room Lights', detail: 'Or use Lights in Controls', keys: ['Tap Switchboard'] },
   { action: 'Open Controls Dock', detail: 'Bottom center button', keys: ['Controls'] },
   { action: 'Switch FPP / Orbit', detail: 'Inside View tab', keys: ['FPP Walk / Orbit'] },
